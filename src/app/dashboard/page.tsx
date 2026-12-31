@@ -1,4 +1,7 @@
 import Link from 'next/link';
+import { redirect } from 'next/navigation';
+import { currentWebActor } from '@/lib/auth/web-session';
+import { signOut } from '../login/actions';
 import { prisma } from '@/lib/db';
 import { describeConfig, parseClubConfigSafe } from '@/domain/config/engine';
 import { formatInr } from '@/domain/money/pricing';
@@ -9,12 +12,19 @@ export const dynamic = 'force-dynamic';
  * Owner dashboard (spec 3.5): cross-centre overview with alert cards for
  * pending demos, waitlists filling up and overdue payments.
  *
- * Rendered server-side straight from the database. Session-scoped auth for the
- * web dashboard is the next step; today it shows every club, which is fine for
- * a single-tenant development environment and must be gated before deploy.
+ * Rendered server-side straight from the database. An owner sees their own
+ * clubs only; every figure on the page is limited by the same filter. A platform
+ * admin sees all of them.
  */
 export default async function DashboardPage() {
+  const actor = await currentWebActor();
+  if (!actor) redirect('/login');
+
+  const mine = actor.isPlatformAdmin ? {} : { ownerAccountId: actor.accountId };
+  const ofMyClubs = { batch: { club: mine } };
+
   const clubs = await prisma.club.findMany({
+    where: mine,
     orderBy: { createdAt: 'asc' },
     include: {
       centres: { where: { isActive: true }, select: { id: true, name: true, city: true } },
@@ -28,10 +38,19 @@ export default async function DashboardPage() {
   });
 
   const [activeMemberships, overdueInstalments, revenueAgg, waitlistCount] = await Promise.all([
-    prisma.membership.count({ where: { status: 'ACTIVE' } }),
-    prisma.instalment.count({ where: { paidAt: null, dueDate: { lt: new Date() } } }),
-    prisma.payment.aggregate({ where: { status: 'SUCCEEDED' }, _sum: { amountPaise: true } }),
-    prisma.waitlistEntry.count({ where: { removedAt: null, promotedAt: null } }),
+    prisma.membership.count({ where: { status: 'ACTIVE', ...ofMyClubs } }),
+    prisma.instalment.count({
+      where: { paidAt: null, dueDate: { lt: new Date() }, membership: ofMyClubs },
+    }),
+    prisma.payment.aggregate({
+      where: {
+        status: 'SUCCEEDED',
+        // A payment without a membership, such as a wallet top-up, is no club's revenue.
+        ...(actor.isPlatformAdmin ? {} : { membership: ofMyClubs }),
+      },
+      _sum: { amountPaise: true },
+    }),
+    prisma.waitlistEntry.count({ where: { removedAt: null, promotedAt: null, ...ofMyClubs } }),
   ]);
 
   const pendingDemos = clubs.reduce((sum, club) => sum + club.demoBookings.length, 0);
@@ -43,9 +62,15 @@ export default async function DashboardPage() {
           <p className="text-sm font-medium uppercase tracking-widest text-pitch-600">Kyros</p>
           <h1 className="mt-1 text-3xl font-semibold tracking-tight">Owner dashboard</h1>
         </div>
-        <Link href="/" className="text-sm text-ink-500 underline">
-          Back to site
-        </Link>
+        <div className="flex items-center gap-4 text-sm text-ink-500">
+          <span>{actor.name}</span>
+          <Link href="/" className="underline">
+            Back to site
+          </Link>
+          <form action={signOut}>
+            <button className="underline">Sign out</button>
+          </form>
+        </div>
       </header>
 
       <section className="mt-8 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
@@ -75,7 +100,7 @@ export default async function DashboardPage() {
       <div className="mt-4 space-y-6">
         {clubs.length === 0 && (
           <p className="text-ink-500">
-            No clubs yet. Run <code>npm run db:seed</code> to load demo data.
+            You have no clubs yet.
           </p>
         )}
 

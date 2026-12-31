@@ -91,7 +91,7 @@ describe('API contract', () => {
       body: { name: 'New Parent', phone, password },
     });
     const session = await check('POST /api/v1/auth/verify', verify.POST, {
-      body: { phone, code: registered.otp.devCode, purpose: 'signup' },
+      body: { phone, code: registered.otp.devCode, challengeId: registered.otp.challengeId, purpose: 'signup' },
     });
     await check('PATCH /api/v1/accounts/me', me.PATCH, {
       token: session.accessToken,

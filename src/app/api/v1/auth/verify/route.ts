@@ -10,6 +10,8 @@ import { audit, auditContextFrom } from '@/lib/audit';
 const bodySchema = z.object({
   phone: z.string().trim(),
   code: z.string().trim().length(6),
+  /** From the sign-up or sign-in response. Required except for a sign-in code. */
+  challengeId: z.string().min(1).optional(),
   purpose: z.enum(['signup', 'login', 'claim']).default('signup'),
   /** Spec 2.1: the parent-vs-adult-player choice, made right after verifying. */
   accountType: z.enum(['GUARDIAN', 'ADULT_PLAYER']).optional(),
@@ -27,23 +29,39 @@ export const POST = route(async ({ request }) => {
   const context = auditContextFrom(request);
   const phone = normalisePhone(body.phone);
 
-  await verifyOtp({ destination: phone, purpose: body.purpose, code: body.code });
+  if (body.purpose !== 'login' && !body.challengeId) {
+    throw ApiError.badRequest('Send the challengeId you were given with the code.');
+  }
+
+  const proven = await verifyOtp({
+    destination: phone,
+    purpose: body.purpose,
+    code: body.code,
+    challengeId: body.challengeId,
+  });
 
   const account = await prisma.account.findUnique({
     where: { phone },
-    select: { id: true, name: true, phone: true, role: true, type: true, status: true, origin: true },
+    select: { id: true, name: true, phone: true, role: true, type: true, status: true, claimedAt: true },
   });
 
   if (!account) throw ApiError.notFound('Account');
 
+  // Nobody had proved they hold this number, so nothing typed in before counts.
+  const firstProof = account.status === 'PENDING_VERIFICATION';
+  const claiming = body.purpose === 'claim' && account.claimedAt === null;
+
   const updated = await prisma.account.update({
     where: { id: account.id },
     data: {
-      status: account.status === 'PENDING_VERIFICATION' ? 'ACTIVE' : account.status,
+      status: firstProof ? 'ACTIVE' : account.status,
       phoneVerifiedAt: new Date(),
       lastLoginAt: new Date(),
       ...(body.accountType ? { type: body.accountType } : {}),
-      ...(body.purpose === 'claim' ? { claimedAt: new Date(), claimToken: null } : {}),
+      // A sign-in code carries no details, so this clears the unproven password.
+      ...(firstProof || claiming ? { passwordHash: proven.passwordHash } : {}),
+      ...(firstProof && proven.name ? { name: proven.name, email: proven.email } : {}),
+      ...(claiming ? { claimedAt: new Date(), claimToken: null } : {}),
     },
     select: {
       id: true,

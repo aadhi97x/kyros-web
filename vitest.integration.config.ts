@@ -6,6 +6,8 @@ import { fileURLToPath } from 'node:url';
  * those stay instant and need no setup.
  */
 export default defineConfig({
+  // Next.js compiles the pages itself; here Vite has to.
+  oxc: { jsx: { runtime: 'automatic' } },
   css: { postcss: { plugins: [] } },
   test: {
     environment: 'node',

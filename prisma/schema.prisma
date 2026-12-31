@@ -458,6 +458,13 @@ model OtpChallenge {
   codeHash    String
   purpose     String // "signup" | "login" | "phone_change" | "claim"
 
+  /// What the person asking for the code chose at sign-up. Applied to the
+  /// account only when this challenge is answered: until then anyone could have
+  /// typed the number in.
+  name         String?
+  email        String?
+  passwordHash String?
+
   attempts    Int      @default(0)
   maxAttempts Int      @default(5)
   expiresAt   DateTime

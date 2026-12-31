@@ -42,6 +42,24 @@ export const POST = route(async ({ request }) => {
     select: { id: true, status: true, origin: true, claimedAt: true },
   });
 
+  if (body.email) {
+    const holder = await prisma.account.findUnique({
+      where: { email: body.email },
+      select: { id: true },
+    });
+    if (holder && holder.id !== existing?.id) {
+      throw ApiError.conflict('That email is already in use.', { fields: ['email'] });
+    }
+  }
+
+  // Kept with the code rather than the account: whoever answers the code decides
+  // the password, not whoever typed the number in first.
+  const details = {
+    name: body.name,
+    email: body.email ?? null,
+    passwordHash: await hashPassword(body.password),
+  };
+
   if (existing) {
     // Spec 2.1 third door: a coach registered this family as a walk-in and the
     // family is now claiming the login. That is a claim, not a duplicate.
@@ -51,6 +69,7 @@ export const POST = route(async ({ request }) => {
         channel: 'sms',
         purpose: 'claim',
         accountId: existing.id,
+        details,
       });
       return created({
         accountId: existing.id,
@@ -66,6 +85,7 @@ export const POST = route(async ({ request }) => {
         channel: 'sms',
         purpose: 'signup',
         accountId: existing.id,
+        details,
       });
       return created({
         accountId: existing.id,
@@ -80,10 +100,8 @@ export const POST = route(async ({ request }) => {
 
   const account = await prisma.account.create({
     data: {
-      name: body.name,
+      ...details,
       phone,
-      email: body.email,
-      passwordHash: await hashPassword(body.password),
       role: 'MEMBER',
       type: body.accountType ?? 'UNSET',
       status: 'PENDING_VERIFICATION',
@@ -97,6 +115,7 @@ export const POST = route(async ({ request }) => {
     channel: 'sms',
     purpose: 'signup',
     accountId: account.id,
+    details,
   });
 
   await audit({

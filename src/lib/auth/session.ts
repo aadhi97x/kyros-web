@@ -32,9 +32,13 @@ export async function authenticate(request: NextRequest): Promise<Actor> {
   if (!token) throw ApiError.unauthenticated();
 
   const claims = await verifyAccessToken(token);
+  return loadActor(claims.sub);
+}
 
+/** Reads the account's current roles, and refuses one that may not be used. */
+export async function loadActor(accountId: string): Promise<Actor> {
   const account = await prisma.account.findUnique({
-    where: { id: claims.sub },
+    where: { id: accountId },
     select: {
       id: true,
       name: true,

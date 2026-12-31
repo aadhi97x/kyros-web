@@ -30,6 +30,13 @@ function hashCode(code: string, destination: string): string {
   return createHash('sha256').update(`${destination}:${code}`).digest('hex');
 }
 
+/** Sign-up details that take effect only once the code is entered. */
+export interface UnprovenDetails {
+  name: string;
+  email: string | null;
+  passwordHash: string | null;
+}
+
 export interface OtpIssueResult {
   challengeId: string;
   expiresAt: Date;
@@ -42,8 +49,9 @@ export async function issueOtp(params: {
   channel: OtpChannel;
   purpose: OtpPurpose;
   accountId?: string;
+  details?: UnprovenDetails;
 }): Promise<OtpIssueResult> {
-  const { destination, channel, purpose, accountId } = params;
+  const { destination, channel, purpose, accountId, details } = params;
   const config = env();
 
   // Rate limit: refuse a fresh code while the previous one is still young.
@@ -79,6 +87,7 @@ export async function issueOtp(params: {
       purpose,
       maxAttempts: config.OTP_MAX_ATTEMPTS,
       expiresAt,
+      ...details,
     },
   });
 
@@ -106,16 +115,21 @@ export async function verifyOtp(params: {
   destination: string;
   purpose: OtpPurpose;
   code: string;
-}): Promise<{ accountId: string | null }> {
-  const { destination, purpose, code } = params;
+  /**
+   * The challenge the caller was given. With it, a code sent because someone
+   * else entered the same number cannot confirm that other person's details.
+   */
+  challengeId?: string;
+}) {
+  const { destination, purpose, code, challengeId } = params;
 
   const challenge = await prisma.otpChallenge.findFirst({
-    where: { destination, purpose, consumedAt: null },
+    where: { id: challengeId, destination, purpose, consumedAt: null },
     orderBy: { createdAt: 'desc' },
   });
 
   if (!challenge) {
-    throw new ApiError('OTP_INVALID', 'No verification code is pending for this number.');
+    throw new ApiError('OTP_INVALID', 'That code is no longer valid. Request a new one.');
   }
 
   if (challenge.expiresAt.getTime() < Date.now()) {
@@ -153,7 +167,7 @@ export async function verifyOtp(params: {
     data: { consumedAt: new Date() },
   });
 
-  return { accountId: challenge.accountId };
+  return challenge;
 }
 
 /** Housekeeping for a nightly job — expired challenges are dead weight. */

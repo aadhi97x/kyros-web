@@ -3,7 +3,7 @@ import { prisma } from '@/lib/db';
 import { ApiError } from '@/lib/api/errors';
 import { ok } from '@/lib/api/response';
 import { parseBody, route } from '@/lib/api/handler';
-import { burnPasswordTime, verifyPassword } from '@/lib/auth/password';
+import { checkPassword } from '@/lib/auth/credentials';
 import { issueOtp, normalisePhone } from '@/lib/auth/otp';
 import { issueRefreshToken, signAccessToken } from '@/lib/auth/jwt';
 import { audit, auditContextFrom } from '@/lib/audit';
@@ -22,25 +22,10 @@ export const POST = route(async ({ request }) => {
   const context = auditContextFrom(request);
   const phone = normalisePhone(body.phone);
 
-  const account = await prisma.account.findUnique({
-    where: { phone },
-    select: {
-      id: true,
-      name: true,
-      phone: true,
-      role: true,
-      type: true,
-      status: true,
-      passwordHash: true,
-      clubsOwned: { select: { id: true } },
-      coachProfiles: { where: { isActive: true }, select: { id: true } },
-      venuesOwned: { select: { id: true } },
-    },
-  });
-
   if (body.useOtp) {
     // Do not reveal whether the number is registered — issue nothing but
     // respond identically either way.
+    const account = await prisma.account.findUnique({ where: { phone }, select: { id: true } });
     if (account) {
       const challenge = await issueOtp({
         destination: phone,
@@ -60,24 +45,7 @@ export const POST = route(async ({ request }) => {
 
   if (!body.password) throw ApiError.badRequest('Enter your password.');
 
-  if (!account?.passwordHash) {
-    // Spend the same time as a real comparison so an attacker cannot tell a
-    // missing account from a wrong password by timing.
-    await burnPasswordTime();
-    throw ApiError.unauthenticated('That phone number or password is not right.');
-  }
-
-  const matches = await verifyPassword(body.password, account.passwordHash);
-  if (!matches) {
-    await audit({
-      action: 'account.login_failed',
-      entityType: 'Account',
-      entityId: account.id,
-      metadata: { reason: 'bad_password' },
-      context,
-    });
-    throw ApiError.unauthenticated('That phone number or password is not right.');
-  }
+  const account = await checkPassword(phone, body.password, context);
 
   if (account.status === 'PENDING_VERIFICATION') {
     const challenge = await issueOtp({
@@ -85,6 +53,7 @@ export const POST = route(async ({ request }) => {
       channel: 'sms',
       purpose: 'signup',
       accountId: account.id,
+      details: { name: account.name, email: account.email, passwordHash: account.passwordHash },
     });
     return ok({
       requiresVerification: true,
