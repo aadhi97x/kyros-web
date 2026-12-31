@@ -48,7 +48,10 @@ export interface SyncAttendanceResult {
   duplicates: number;
   superseded: number;
   rejected: Array<{ clientMutationId: string; reason: string }>;
-  /** Echoed so the client knows exactly which queue items to drop. */
+  /**
+   * Exactly the queue items the client may drop: stored, or refused for good. A
+   * mark missing from here was not saved, and the client must send it again.
+   */
   acknowledgedMutationIds: string[];
 }
 
@@ -102,8 +105,13 @@ export async function syncAttendance(input: SyncAttendanceInput): Promise<SyncAt
       // client must drop it from the queue rather than retrying forever.
       result.acknowledgedMutationIds.push(entry.clientMutationId);
     } catch (error) {
-      const reason = error instanceof ApiError ? error.message : 'Could not record this mark.';
-      result.rejected.push({ clientMutationId: entry.clientMutationId, reason });
+      if (!(error instanceof ApiError)) {
+        // A database or programming fault, not a verdict on the mark. Leave it
+        // unacknowledged so the coach's phone keeps it and tries again.
+        console.error('[attendance] could not store a mark', error);
+        continue;
+      }
+      result.rejected.push({ clientMutationId: entry.clientMutationId, reason: error.message });
       // Rejections are acknowledged too. A mark for a player who has left the
       // batch will never succeed, and leaving it queued would block the device
       // forever.
