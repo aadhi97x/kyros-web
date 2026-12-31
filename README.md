@@ -22,15 +22,31 @@ Generate a JWT secret and paste it into `.env`:
 node -e "console.log(require('crypto').randomBytes(48).toString('base64'))"
 ```
 
-Point `DATABASE_URL` at a PostgreSQL 14+ database, then:
+You need Node.js 22.12 or newer and PostgreSQL 17, the version production will use. As the PostgreSQL superuser, create the role and databases that `.env.example` expects:
 
 ```bash
-npm run db:migrate && npm run db:seed && npm run dev
+psql -h localhost -U postgres -c "CREATE ROLE kyros LOGIN CREATEDB PASSWORD 'kyros'" -c "CREATE DATABASE kyros OWNER kyros" -c "CREATE DATABASE kyros_test OWNER kyros"
+```
+
+Create the tables, load the demo data and start the server:
+
+```bash
+npm run db:deploy
+```
+
+```bash
+npm run db:seed
+```
+
+```bash
+npm run dev
 ```
 
 The dashboard is at `http://localhost:3000/dashboard`, the API at `/api/v1`.
 
 Seeded accounts all share the password `kyros-dev-2026` — the seed output lists them.
+
+Check your setup with `npm run verify`. Its integration tests wipe and use `kyros_test`, never the database in `DATABASE_URL`.
 
 ---
 
@@ -124,8 +140,10 @@ Gate order encodes the product's priorities: **consent → demo → placement �
 |---|---|
 | `npm run dev` | Development server |
 | `npm run verify` | Typecheck, lint and test — run before pushing |
-| `npm test` | Vitest over the domain modules |
-| `npm run db:migrate` | Create and apply a migration |
+| `npm test` | Unit tests over the domain modules, no database needed |
+| `npm run test:integration` | API tests against a real `kyros_test` database |
+| `npm run db:deploy` | Apply the existing migrations |
+| `npm run db:migrate` | Create a migration after changing `schema.prisma`, and apply it |
 | `npm run db:seed` | Load demo data (destructive) |
 | `npm run db:studio` | Prisma Studio |
 

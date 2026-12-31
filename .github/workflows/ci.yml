@@ -8,6 +8,24 @@ jobs:
   verify:
     runs-on: ubuntu-latest
 
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: kyros
+          POSTGRES_PASSWORD: kyros
+          POSTGRES_DB: kyros_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U kyros -d kyros_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      DATABASE_URL: postgresql://kyros:kyros@localhost:5432/kyros_test?schema=public
+      DIRECT_DATABASE_URL: postgresql://kyros:kyros@localhost:5432/kyros_test?schema=public
+
     steps:
       - uses: actions/checkout@v4
 
@@ -18,15 +36,21 @@ jobs:
 
       - run: npm ci
 
-      # The domain tests are pure and need no database, but the Prisma client
-      # must exist for the API layer to typecheck.
-      - run: npx prisma generate
-
       - run: npm run typecheck
 
       - run: npm run lint
 
       - run: npm test
+
+      - run: npm run test:integration
+
+      # Fails when schema.prisma changed without a migration.
+      - run: npx prisma migrate diff --from-url "$DATABASE_URL" --to-schema-datamodel prisma/schema.prisma --exit-code
+
+      # The seed is part of the documented setup, so it has to keep working.
+      - run: npm run db:seed
+        env:
+          JWT_SECRET: ci-only-value-that-is-at-least-32-characters
 
       - run: npm run build
 
