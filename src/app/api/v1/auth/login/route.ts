@@ -107,7 +107,8 @@ export const POST = route(async ({ request }) => {
       phone: account.phone,
       role: account.role,
       type: account.type,
-      needsAccountType: account.type === 'UNSET',
+      // Only members are a parent or an adult player; coaches and owners are not asked.
+      needsAccountType: account.role === 'MEMBER' && account.type === 'UNSET',
     },
   });
 });

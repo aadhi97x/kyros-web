@@ -4,7 +4,8 @@ import { resetEnvCache } from '@/lib/env';
 import { POST as login } from '@/app/api/v1/auth/login/route';
 import { POST as signup } from '@/app/api/v1/auth/signup/route';
 import { POST as verify } from '@/app/api/v1/auth/verify/route';
-import { call, resetDatabase } from './fixtures';
+import { hashPassword } from '@/lib/auth/password';
+import { call, createAccount, resetDatabase } from './fixtures';
 
 const phone = '+919812345678';
 const THEIRS = 'attacker-password';
@@ -91,4 +92,16 @@ describe('a deployment that cannot send codes', () => {
     expect(response.status).toBe(403);
     expect(await prisma.account.count()).toBe(0);
   });
+});
+
+it('asks members, but not staff, whether they are a parent or an adult player', async () => {
+  await resetDatabase();
+  const { id } = await createAccount({ type: 'UNSET', passwordHash: await hashPassword(MINE) });
+
+  for (const role of ['MEMBER', 'COACH'] as const) {
+    await prisma.account.update({ where: { id }, data: { phone, role } });
+    expect((await signIn(MINE)).data).toMatchObject({
+      account: { needsAccountType: role === 'MEMBER' },
+    });
+  }
 });

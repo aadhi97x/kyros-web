@@ -114,7 +114,8 @@ export const POST = route(async ({ request }) => {
       role: updated.role,
       type: updated.type,
       // The app routes to the profile-type chooser when this is still UNSET.
-      needsAccountType: updated.type === 'UNSET',
+      // Only members are a parent or an adult player; coaches and owners are not asked.
+      needsAccountType: updated.role === 'MEMBER' && updated.type === 'UNSET',
     },
   });
 });
