@@ -84,9 +84,9 @@ function translate(error: unknown): NextResponse {
 
 /** Public route — no authentication required. */
 export function route<P = Record<string, string>>(handler: Handler<P>) {
-  return async (request: NextRequest, args?: NextRouteArgs<P>): Promise<NextResponse> => {
+  return async (request: NextRequest, args: NextRouteArgs<P>): Promise<NextResponse> => {
     try {
-      const params = ((await args?.params) ?? {}) as P;
+      const params = ((await args.params) ?? {}) as P;
       return await handler({ request, params });
     } catch (error) {
       return translate(error);
@@ -96,9 +96,9 @@ export function route<P = Record<string, string>>(handler: Handler<P>) {
 
 /** Authenticated route — 401s before the handler runs. */
 export function authedRoute<P = Record<string, string>>(handler: AuthedHandler<P>) {
-  return async (request: NextRequest, args?: NextRouteArgs<P>): Promise<NextResponse> => {
+  return async (request: NextRequest, args: NextRouteArgs<P>): Promise<NextResponse> => {
     try {
-      const params = ((await args?.params) ?? {}) as P;
+      const params = ((await args.params) ?? {}) as P;
       const actor = await authenticate(request);
       return await handler({ request, params, actor });
     } catch (error) {
@@ -111,9 +111,9 @@ export function authedRoute<P = Record<string, string>>(handler: AuthedHandler<P
 export function optionalAuthRoute<P = Record<string, string>>(
   handler: (context: RouteContext<P> & { actor: Actor | null }) => Promise<NextResponse> | NextResponse,
 ) {
-  return async (request: NextRequest, args?: NextRouteArgs<P>): Promise<NextResponse> => {
+  return async (request: NextRequest, args: NextRouteArgs<P>): Promise<NextResponse> => {
     try {
-      const params = ((await args?.params) ?? {}) as P;
+      const params = ((await args.params) ?? {}) as P;
       const actor = await authenticateOptional(request);
       return await handler({ request, params, actor });
     } catch (error) {
