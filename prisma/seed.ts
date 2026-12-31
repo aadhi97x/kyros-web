@@ -512,7 +512,8 @@ async function main() {
   for (let offset = -14; offset <= 14; offset += 1) {
     const date = new Date();
     date.setDate(date.getDate() + offset);
-    if (![1, 3, 5].includes(date.getDay())) continue;
+    // Today always has a session, so the coach's screen is never empty.
+    if (offset !== 0 && ![1, 3, 5].includes(date.getDay())) continue;
 
     const startsAt = new Date(date);
     startsAt.setHours(16, 0, 0, 0);

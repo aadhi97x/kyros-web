@@ -166,7 +166,7 @@ The demo copy runs on Vercel with a Supabase database, both in Mumbai. `vercel.j
 |---|---|
 | `APP_ENV` | `staging` |
 | `APP_URL` | the public address |
-| `DATABASE_URL` | Supabase transaction pooler (port 6543) with `?schema=kyros&pgbouncer=true&connection_limit=1` |
+| `DATABASE_URL` | Supabase transaction pooler (port 6543) with `?schema=kyros&pgbouncer=true&connection_limit=5` |
 | `DIRECT_DATABASE_URL` | Supabase session pooler (port 5432) with `?schema=kyros` |
 | `JWT_SECRET` | its own random value |
 | `OTP_DEV_MODE` | `false` |
