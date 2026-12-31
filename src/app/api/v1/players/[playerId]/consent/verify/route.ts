@@ -50,7 +50,7 @@ export const POST = authedRoute<Params>(async ({ request, params, actor }) => {
 const completeSchema = z.object({
   requestId: z.string().min(1),
   /** Verifier-specific: `{ confirm: true }` for mock, attestation for offline. */
-  payload: z.record(z.unknown()).default({}),
+  payload: z.record(z.string(), z.unknown()).default({}),
 });
 
 /**

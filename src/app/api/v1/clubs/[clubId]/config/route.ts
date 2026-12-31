@@ -50,7 +50,7 @@ export const GET = authedRoute<Params>(async ({ params, actor }) => {
 export const PATCH = authedRoute<Params>(async ({ request, params, actor }) => {
   // Deliberately unvalidated at this layer: the config engine owns the schema,
   // and duplicating it here would guarantee the two drift apart.
-  const patch = await parseBody(request, z.record(z.unknown()));
+  const patch = await parseBody(request, z.record(z.string(), z.unknown()));
   const context = auditContextFrom(request);
 
   assertClubOwner(actor, params.clubId);

@@ -9,7 +9,7 @@ type Params = { demoId: string };
 
 const bodySchema = z.object({
   coachFeedback: z.string().min(1).max(4000),
-  skillRatings: z.record(z.number().int().min(1).max(5)).optional(),
+  skillRatings: z.record(z.string(), z.number().int().min(1).max(5)).optional(),
   recommendedBatchId: z.string().min(1).optional(),
   recommendedPackageId: z.string().min(1).optional(),
   status: z.enum(['COMPLETED', 'NO_SHOW']).default('COMPLETED'),

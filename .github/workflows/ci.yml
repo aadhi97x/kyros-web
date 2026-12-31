@@ -2,7 +2,6 @@ name: CI
 
 on:
   push:
-    branches: [main]
   pull_request:
 
 jobs:
@@ -28,6 +27,8 @@ jobs:
       - run: npm run lint
 
       - run: npm test
+
+      - run: npm run build
 
   # Guards against a secret reaching the history. Cheap, and the alternative is
   # rotating credentials under pressure.

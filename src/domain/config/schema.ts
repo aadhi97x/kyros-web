@@ -204,14 +204,14 @@ const privacyConfigSchema = z.object({
 export const clubConfigSchema = z
   .object({
     version: z.literal(CLUB_CONFIG_VERSION).default(CLUB_CONFIG_VERSION),
-    demo: demoConfigSchema.default({}),
-    enrollment: enrollmentConfigSchema.default({}),
-    payments: paymentConfigSchema.default({}),
-    pause: pausePolicySchema.default({}),
-    refunds: refundPolicySchema.default({}),
-    attendance: attendanceConfigSchema.default({}),
-    communication: communicationConfigSchema.default({}),
-    privacy: privacyConfigSchema.default({}),
+    demo: demoConfigSchema.prefault({}),
+    enrollment: enrollmentConfigSchema.prefault({}),
+    payments: paymentConfigSchema.prefault({}),
+    pause: pausePolicySchema.prefault({}),
+    refunds: refundPolicySchema.prefault({}),
+    attendance: attendanceConfigSchema.prefault({}),
+    communication: communicationConfigSchema.prefault({}),
+    privacy: privacyConfigSchema.prefault({}),
   })
   .superRefine((config, ctx) => {
     // A demo cannot be required before enrollment if demos are switched off —
