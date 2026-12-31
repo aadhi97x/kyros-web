@@ -195,11 +195,12 @@ describe('digilocker verifier', () => {
 
   const verifier = getVerifier('DIGILOCKER');
 
-  function mockTokenResponse(body: unknown, status = 200) {
+  /** Answers as DigiLocker would for an adult, unless `body` says otherwise. */
+  function mockTokenResponse(body: object, status = 200) {
     vi.stubGlobal(
       'fetch',
       vi.fn(async () =>
-        new Response(JSON.stringify(body), {
+        new Response(JSON.stringify({ dob: '01011985', ...body }), {
           status,
           headers: { 'content-type': 'application/json' },
         }),
@@ -326,6 +327,17 @@ describe('digilocker verifier', () => {
       expect(serialised).not.toContain('"F"');
     });
 
+    it.each([
+      ['is under 18', '01012015', /under 18/],
+      ['has no date of birth on file', undefined, /could not confirm/],
+      ['has an impossible date of birth', '31021985', /could not confirm/],
+    ])('refuses a parent who %s', async (_label, dob, message) => {
+      mockTokenResponse({ access_token: 'tok', digilockerid: 'dl-1', dob });
+      await expect(
+        verifier.complete(completeContext({ payload: { code: 'c' }, codeVerifier: 'v' })),
+      ).rejects.toThrow(message);
+    });
+
     it('records whether the name matched the account holder', async () => {
       mockTokenResponse({ access_token: 'tok', digilockerid: 'dl-1', name: 'Priya Sharma' });
       const matched = await verifier.complete(
@@ -389,7 +401,7 @@ describe('digilocker verifier', () => {
           }),
         )
         .mockResolvedValueOnce(
-          new Response(JSON.stringify({ digilockerid: 'dl-from-userinfo', eaadhaar: 'Y' }), {
+          new Response(JSON.stringify({ digilockerid: 'dl-from-userinfo', dob: '01011985', eaadhaar: 'Y' }), {
             status: 200,
             headers: { 'content-type': 'application/json' },
           }),

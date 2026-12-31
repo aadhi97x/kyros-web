@@ -19,6 +19,7 @@
  * grant calls, and it will not hand back the same verification twice.
  */
 
+import type { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/db';
 import { ApiError } from '@/lib/api/errors';
 import { audit, type AuditContext } from '@/lib/audit';
@@ -26,6 +27,7 @@ import { env } from '@/lib/env';
 import {
   createPkcePair,
   createStateToken,
+  defaultVerifier,
   getVerifier,
   newRequestId,
   VerificationError,
@@ -36,8 +38,6 @@ import {
 
 /** How long a parent has to finish a verification once it is started. */
 const TTL_MINUTES = 15;
-/** Manual offline checks happen at the ground, so they get far longer. */
-const OFFLINE_TTL_MINUTES = 7 * 24 * 60;
 
 export interface StartedVerification extends VerificationStart {
   method: VerificationMethod;
@@ -52,17 +52,16 @@ export interface StartedVerification extends VerificationStart {
 export async function startVerification(params: {
   accountId: string;
   playerProfileId: string;
-  method?: VerificationMethod;
   context?: AuditContext;
 }): Promise<StartedVerification> {
-  const method =
-    params.method ?? (env().CONSENT_VERIFIER === 'digilocker' ? 'DIGILOCKER' : 'MOCK');
-  const verifier = getVerifier(method);
+  // The deployment decides how parents are verified. A client that could choose
+  // would choose the mock.
+  const verifier = defaultVerifier();
+  const { method } = verifier;
 
   const requestId = newRequestId();
   const stateToken = createStateToken();
-  const ttl = method === 'MANUAL_OFFLINE' ? OFFLINE_TTL_MINUTES : TTL_MINUTES;
-  const expiresAt = new Date(Date.now() + ttl * 60_000);
+  const expiresAt = new Date(Date.now() + TTL_MINUTES * 60_000);
 
   // PKCE only matters for the redirect flow; generating it unconditionally
   // would just put an unused secret in the database.
@@ -147,6 +146,14 @@ export async function completeVerification(params: {
   }
   if (params.playerProfileId && request.playerProfileId !== params.playerProfileId) {
     throw ApiError.consentRequired('That verification was started for a different player.');
+  }
+  if (request.method === 'MANUAL_OFFLINE') {
+    // TODO(milestone 4): a staff route for ID seen in person. This path is
+    // reached by the parent, who cannot vouch for themself.
+    throw ApiError.forbidden('Club staff have to confirm an ID that was checked in person.');
+  }
+  if (request.method === 'MOCK' && env().CONSENT_VERIFIER !== 'mock') {
+    throw ApiError.forbidden('That kind of verification is not accepted here.');
   }
   if (request.status === 'COMPLETED') {
     throw ApiError.conflict('That verification has already been used.');
@@ -251,14 +258,18 @@ export async function findByStateToken(stateToken: string) {
  * Redeem an already-COMPLETED verification when the consent grant is submitted.
  *
  * Single-use: a completed request is consumed here so one identity check cannot
- * back two different consent records.
+ * back two different consent records. Takes the caller's transaction, so the
+ * check is spent only if the consent it was made for is written.
  */
-export async function consumeCompleted(params: {
-  requestId: string;
-  accountId: string;
-  playerProfileId: string;
-}): Promise<VerificationResult> {
-  const request = await prisma.consentVerificationRequest.findUnique({
+export async function consumeCompleted(
+  tx: Prisma.TransactionClient,
+  params: {
+    requestId: string;
+    accountId: string;
+    playerProfileId: string;
+  },
+): Promise<VerificationResult> {
+  const request = await tx.consentVerificationRequest.findUnique({
     where: { id: params.requestId },
   });
 
@@ -279,6 +290,15 @@ export async function consumeCompleted(params: {
     throw ApiError.consentRequired(
       'That identity check is too old to use. Please verify again.',
     );
+  }
+
+  // Conditional, so of two simultaneous grants only one finds it unused.
+  const { count } = await tx.consentVerificationRequest.updateMany({
+    where: { id: request.id, consumedAt: null },
+    data: { consumedAt: new Date() },
+  });
+  if (count === 0) {
+    throw ApiError.conflict('That identity check has already been used. Please verify again.');
   }
 
   return {

@@ -426,6 +426,8 @@ model ConsentVerificationRequest {
 
   expiresAt   DateTime
   completedAt DateTime?
+  /// Set when a consent record is written against this check. One use only.
+  consumedAt  DateTime?
   /// Opaque provider reference — never identity document contents.
   resultReference String?
   failureReason   String?

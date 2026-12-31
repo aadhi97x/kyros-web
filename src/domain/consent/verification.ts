@@ -19,6 +19,7 @@
 
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { env } from '@/lib/env';
+import { ageInYearsOn, MAJORITY_AGE_YEARS } from '../player/age';
 
 export type VerificationMethod = 'DIGILOCKER' | 'MOCK' | 'MANUAL_OFFLINE';
 
@@ -145,7 +146,7 @@ interface DigiLockerTokenResponse {
   /** Unique 36-character DigiLocker account id. The only field we keep. */
   digilockerid?: string;
   name?: string;
-  /** DDMMYYYY. Read for nothing, stored never. */
+  /** DDMMYYYY. Read to confirm the parent is an adult, stored never. */
   dob?: string;
   /** "M" | "F" | "T". Read for nothing, stored never. */
   gender?: string;
@@ -169,6 +170,16 @@ function normaliseName(value: string): string {
     .replace(/[^a-z\s]/g, '')
     .replace(/\s+/g, ' ')
     .trim();
+}
+
+/** DigiLocker writes dates as DDMMYYYY, sometimes with separators. */
+function parseProviderDate(value: string | undefined): Date | null {
+  const match = /^(\d{2})(\d{2})(\d{4})$/.exec((value ?? '').replace(/\D/g, ''));
+  if (!match) return null;
+  const [day, month, year] = [Number(match[1]), Number(match[2]), Number(match[3])];
+  const date = new Date(Date.UTC(year, month - 1, day));
+  // Date.UTC rolls 31 February over instead of refusing it.
+  return date.getUTCMonth() === month - 1 && date.getUTCDate() === day ? date : null;
 }
 
 /** Do the two names share a meaningful token? Loose by design. */
@@ -319,8 +330,8 @@ class DigiLockerVerifier implements ParentVerifier {
     // Prefer the token response; fall back to the user-info endpoint for
     // partner contracts that do not inline the subject.
     let identity: DigiLockerTokenResponse = payload;
-    if (!identity.digilockerid && payload.access_token) {
-      identity = (await this.fetchSubject(payload.access_token)) ?? payload;
+    if ((!identity.digilockerid || !identity.dob) && payload.access_token) {
+      identity = { ...payload, ...(await this.fetchSubject(payload.access_token)) };
     }
 
     const subject = identity.digilockerid;
@@ -335,6 +346,22 @@ class DigiLockerVerifier implements ParentVerifier {
       throw new VerificationError(
         'DIGILOCKER',
         'DigiLocker did not return an account identifier. Check the partner API contract.',
+      );
+    }
+
+    // Only an adult can consent for a child. No readable date of birth means we
+    // do not know that, so it is refused as well.
+    const dateOfBirth = parseProviderDate(identity.dob);
+    if (!dateOfBirth) {
+      throw new VerificationError(
+        'DIGILOCKER',
+        'DigiLocker did not share a date of birth, so we could not confirm you are an adult.',
+      );
+    }
+    if (ageInYearsOn(dateOfBirth) < MAJORITY_AGE_YEARS) {
+      throw new VerificationError(
+        'DIGILOCKER',
+        'Only an adult can give consent for a child. This DigiLocker account belongs to someone under 18.',
       );
     }
 

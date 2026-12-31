@@ -2,6 +2,7 @@ import { prisma } from '@/lib/db';
 import { ApiError } from '@/lib/api/errors';
 import { ok } from '@/lib/api/response';
 import { authedRoute } from '@/lib/api/handler';
+import { playersConsentingTo } from '@/domain/consent/service';
 
 /**
  * GET /api/v1/sessions/today
@@ -69,6 +70,11 @@ export const GET = authedRoute(async ({ actor }) => {
     },
   });
 
+  const medicalConsent = await playersConsentingTo(
+    'MEDICAL_EMERGENCY',
+    memberships.map((membership) => membership.playerProfile.id),
+  );
+
   const rosterByBatch = new Map<string, typeof memberships>();
   for (const membership of memberships) {
     const list = rosterByBatch.get(membership.batchId) ?? [];
@@ -99,7 +105,9 @@ export const GET = authedRoute(async ({ actor }) => {
           positions: membership.playerProfile.positions,
           // Coaches need this on the pitch; it is consented under
           // MEDICAL_EMERGENCY and shown only to the club's own staff.
-          medicalNotes: membership.playerProfile.medicalNotes,
+          medicalNotes: medicalConsent.has(membership.playerProfile.id)
+            ? membership.playerProfile.medicalNotes
+            : null,
           membershipStatus: membership.status,
           currentMark: marked.get(membership.playerProfile.id)?.status ?? null,
         })),

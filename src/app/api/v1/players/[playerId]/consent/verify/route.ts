@@ -7,14 +7,11 @@ import { auditContextFrom } from '@/lib/audit';
 
 type Params = { playerId: string };
 
-const startSchema = z.object({
-  method: z.enum(['DIGILOCKER', 'MOCK', 'MANUAL_OFFLINE']).optional(),
-});
-
 /**
  * POST /api/v1/players/:playerId/consent/verify
  *
- * Starts the parent-identity handshake (spec 2.3). Returns either a redirect
+ * Starts the parent-identity handshake (spec 2.3). The deployment decides the
+ * method, so the request has no say in it. Returns either a redirect
  * URL (DigiLocker) or an instruction (mock, offline), plus the requestId that
  * must be quoted when the grant is submitted.
  *
@@ -23,7 +20,6 @@ const startSchema = z.object({
  * and this child.
  */
 export const POST = authedRoute<Params>(async ({ request, params, actor }) => {
-  const body = await parseBody(request, startSchema);
   const context = auditContextFrom(request);
 
   await assertOwnsPlayerProfile(actor, params.playerId);
@@ -31,7 +27,6 @@ export const POST = authedRoute<Params>(async ({ request, params, actor }) => {
   const started = await startVerification({
     accountId: actor.accountId,
     playerProfileId: params.playerId,
-    method: body.method,
     context,
   });
 
@@ -49,15 +44,14 @@ export const POST = authedRoute<Params>(async ({ request, params, actor }) => {
 
 const completeSchema = z.object({
   requestId: z.string().min(1),
-  /** Verifier-specific: `{ confirm: true }` for mock, attestation for offline. */
+  /** Verifier-specific: `{ confirm: true }` for mock. */
   payload: z.record(z.string(), z.unknown()).default({}),
 });
 
 /**
  * PUT /api/v1/players/:playerId/consent/verify
  *
- * Completes a NON-redirect verification (mock in development, manual offline at
- * the ground). DigiLocker never comes through here — its exchange happens in
+ * Completes a NON-redirect verification (mock in development). DigiLocker never comes through here — its exchange happens in
  * the provider callback, because the client secret must not leave the server.
  */
 export const PUT = authedRoute<Params>(async ({ request, params, actor }) => {

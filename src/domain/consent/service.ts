@@ -19,7 +19,7 @@ import {
   validateScopeSelection,
   type ConsentScope,
 } from './scopes';
-import type { VerificationResult } from './verification';
+import { consumeCompleted } from './verification-store';
 
 export interface ConsentStatus {
   /** An active record covering every required scope exists. */
@@ -94,21 +94,17 @@ export async function hasActiveConsent(playerProfileId: string): Promise<boolean
 /**
  * Record a consent grant.
  *
- * Requires a completed verification result — an unverified "I agree" tap does
- * not meet the verifiable-parent-identity requirement.
+ * Requires a completed verification, which it uses up — an unverified "I agree"
+ * tap does not meet the verifiable-parent-identity requirement.
  */
 export async function grantConsent(params: {
   playerProfileId: string;
   consentingAccountId: string;
   scopes: ConsentScope[];
-  verification: VerificationResult;
+  verificationRequestId: string;
   context?: AuditContext;
-}): Promise<{ recordId: string }> {
-  const { playerProfileId, consentingAccountId, scopes, verification, context } = params;
-
-  if (!verification.verified) {
-    throw ApiError.consentRequired('Parent identity was not verified.');
-  }
+}): Promise<{ recordId: string; verifiedAt: Date }> {
+  const { playerProfileId, consentingAccountId, scopes, verificationRequestId, context } = params;
 
   const { ok, missing } = validateScopeSelection(scopes);
   if (!ok) {
@@ -134,7 +130,13 @@ export async function grantConsent(params: {
 
   const noticeText = renderNotice(scopes);
 
-  const record = await prisma.$transaction(async (tx) => {
+  const { record, verification } = await prisma.$transaction(async (tx) => {
+    const verification = await consumeCompleted(tx, {
+      requestId: verificationRequestId,
+      accountId: consentingAccountId,
+      playerProfileId,
+    });
+
     // Supersede any earlier grant so exactly one record is ACTIVE at a time.
     await tx.consentRecord.updateMany({
       where: { playerProfileId, state: 'ACTIVE' },
@@ -148,12 +150,7 @@ export async function grantConsent(params: {
         scopes,
         noticeVersion: CONSENT_NOTICE_VERSION,
         noticeText,
-        verificationMethod:
-          verification.method === 'DIGILOCKER'
-            ? 'DIGILOCKER'
-            : verification.method === 'MANUAL_OFFLINE'
-              ? 'MANUAL_OFFLINE'
-              : 'MOCK',
+        verificationMethod: verification.method,
         verificationReference: verification.reference,
         verifiedAt: verification.verifiedAt,
         state: 'ACTIVE',
@@ -167,7 +164,7 @@ export async function grantConsent(params: {
       data: { hasConsentOnFile: true },
     });
 
-    return created;
+    return { record: created, verification };
   });
 
   await audit({
@@ -185,7 +182,7 @@ export async function grantConsent(params: {
     context,
   });
 
-  return { recordId: record.id };
+  return { recordId: record.id, verifiedAt: verification.verifiedAt };
 }
 
 /**
@@ -318,6 +315,31 @@ export async function withdrawConsent(params: {
   });
 
   return { withdrawnEntirely, affectedMembershipIds };
+}
+
+/**
+ * Which of these players may have data processed for the given purpose: adults,
+ * and minors whose guardian agreed to it. One query for a whole roster.
+ */
+export async function playersConsentingTo(
+  scope: ConsentScope,
+  playerProfileIds: string[],
+): Promise<Set<string>> {
+  const players = await prisma.playerProfile.findMany({
+    where: {
+      id: { in: playerProfileIds },
+      OR: [
+        { isMinor: false },
+        {
+          consentRecords: {
+            some: { state: 'ACTIVE', verifiedAt: { not: null }, scopes: { has: scope } },
+          },
+        },
+      ],
+    },
+    select: { id: true },
+  });
+  return new Set(players.map(({ id }) => id));
 }
 
 /**

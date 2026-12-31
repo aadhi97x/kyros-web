@@ -14,7 +14,6 @@ import {
   renderNotice,
 } from '@/domain/consent/scopes';
 import { defaultVerifier } from '@/domain/consent/verification';
-import { consumeCompleted } from '@/domain/consent/verification-store';
 import { auditContextFrom } from '@/lib/audit';
 
 type Params = { playerId: string };
@@ -46,7 +45,7 @@ const grantSchema = z.object({
   /**
    * The id of a verification this server started and has already marked
    * COMPLETED. A bare "I agree" is not enough, and neither is a requestId the
-   * client made up — `consumeCompleted` proves it and burns it.
+   * client made up — `grantConsent` proves it and burns it.
    */
   verificationRequestId: z.string().min(1),
 });
@@ -65,17 +64,11 @@ export const POST = authedRoute<Params>(async ({ request, params, actor }) => {
 
   await assertOwnsPlayerProfile(actor, params.playerId);
 
-  const result = await consumeCompleted({
-    requestId: body.verificationRequestId,
-    accountId: actor.accountId,
-    playerProfileId: params.playerId,
-  });
-
-  const { recordId } = await grantConsent({
+  const { recordId, verifiedAt } = await grantConsent({
     playerProfileId: params.playerId,
     consentingAccountId: actor.accountId,
     scopes: body.scopes,
-    verification: result,
+    verificationRequestId: body.verificationRequestId,
     context,
   });
 
@@ -84,7 +77,7 @@ export const POST = authedRoute<Params>(async ({ request, params, actor }) => {
     scopes: body.scopes,
     noticeVersion: CONSENT_NOTICE_VERSION,
     noticeText: renderNotice(body.scopes),
-    verifiedAt: result.verifiedAt,
+    verifiedAt,
   });
 });
 
