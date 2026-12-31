@@ -116,6 +116,15 @@ Gate order encodes the product's priorities: **consent → demo → placement �
 
 ---
 
+## The API contract
+
+`src/contract/index.ts` describes every response the mobile app reads. The app keeps a copy and takes its types from it, and `tests/integration/contract.test.ts` calls each endpoint and compares the real response. When you change a response:
+
+1. Change the contract here, and make `npm run test:integration` pass.
+2. In kyros-app, run `npm run contract:sync` and fix what `npm run typecheck` reports.
+
+---
+
 ## Things worth knowing before you change them
 
 **Money is integer paise.** `assertPlanBalances()` will throw if an instalment schedule does not sum exactly to its total. Rounding remainders go to the last instalment.
