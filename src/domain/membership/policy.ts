@@ -234,6 +234,9 @@ export interface CancellationState {
   periodStart: Date;
   periodEnd: Date;
   periodAmountPaise: number;
+  /** What the member owes for this membership in total, and has paid so far. */
+  totalPaise: number;
+  paidPaise: number;
   registrationFeePaise: number;
   addOnsPaise: number;
   /** Spec 2.9: the refund-if-never-attended path hinges on this. */
@@ -278,6 +281,24 @@ export function evaluateCancellation(params: {
   const effectiveDate = new Date(request.requestedOn);
   effectiveDate.setDate(effectiveDate.getDate() + policy.cancellationNoticeDays);
 
+  // Unpaid fees come off first: what is returned is never more than the member
+  // has paid beyond the part they are keeping.
+  const outstandingPaise = Math.max(0, state.totalPaise - state.paidPaise);
+  const returnable = (paise: number) =>
+    Math.max(0, Math.min(paise - outstandingPaise, state.paidPaise));
+
+  if (state.paidPaise <= 0) {
+    return {
+      allowed: true,
+      effectiveDate,
+      noticeDays: policy.cancellationNoticeDays,
+      refundPaise: 0,
+      creditPaise: 0,
+      basis: 'NO_REFUND',
+      summary: `Your membership ends on ${effectiveDate.toDateString()}. Nothing has been paid for it, so there is nothing to return.`,
+    };
+  }
+
   // --- Never attended -------------------------------------------------------
   // Checked first: it is the most generous branch and the one members most
   // often ask about.
@@ -301,23 +322,24 @@ export function evaluateCancellation(params: {
         allowed: true,
         effectiveDate,
         noticeDays: policy.cancellationNoticeDays,
-        refundPaise,
+        refundPaise: returnable(refundPaise),
         creditPaise: 0,
         basis: 'NEVER_ATTENDED_REFUND',
         summary:
-          `This player never attended a session and you are within the ${policy.neverAttendedWindowDays}-day window, so the membership fee is refunded` +
+          `This player never attended a session and you are within the ${policy.neverAttendedWindowDays}-day window, so ${outstandingPaise > 0 ? 'what you have paid towards the membership fee' : 'the membership fee'} is refunded` +
           (withheld.length > 0 ? `. ${withheld.join(' and ')} ${withheld.length === 1 ? 'is' : 'are'} non-refundable.` : '.'),
       };
     }
   }
 
   // --- Standard cancellation -----------------------------------------------
-  const { unusedPaise } = prorateUnused({
+  const { unusedPaise: unusedValuePaise } = prorateUnused({
     periodStart: state.periodStart,
     periodEnd: state.periodEnd,
     asOf: effectiveDate,
     periodAmountPaise: state.periodAmountPaise,
   });
+  const unusedPaise = returnable(unusedValuePaise);
 
   if (unusedPaise <= 0) {
     return {
@@ -327,7 +349,7 @@ export function evaluateCancellation(params: {
       refundPaise: 0,
       creditPaise: 0,
       basis: 'NO_REFUND',
-      summary: `Your membership ends on ${effectiveDate.toDateString()}. The current paid period is fully used, so there is nothing to return.`,
+      summary: `Your membership ends on ${effectiveDate.toDateString()}. Everything you have paid for is used, so there is nothing to return.`,
     };
   }
 

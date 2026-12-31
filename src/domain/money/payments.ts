@@ -81,6 +81,11 @@ export async function createPaymentIntent(
   const existing = await prisma.payment.findUnique({ where: { idempotencyKey } });
 
   if (existing) {
+    if (existing.accountId !== input.accountId) {
+      // The key is client-supplied, so it can collide with, or be guessed from,
+      // another account's. Say nothing about the payment it belongs to.
+      throw ApiError.conflict('That idempotency key is already in use. Send a new one.');
+    }
     // A settled payment is never re-opened. This is the branch that stops a
     // double charge when a flaky connection makes the client retry.
     return {

@@ -228,6 +228,8 @@ export async function cancelMembership(params: {
       periodStart: period.start,
       periodEnd: period.end,
       periodAmountPaise: membership.package.pricePaise,
+      totalPaise: membership.totalPaise,
+      paidPaise: membership.paidPaise,
       registrationFeePaise: membership.package.registrationFeePaise,
       addOnsPaise: membership.addOnLines.reduce((sum, line) => sum + line.pricePaise, 0),
       sessionsAttended,

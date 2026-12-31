@@ -40,6 +40,8 @@ function cancellationState(over: Partial<CancellationState> = {}): CancellationS
     periodAmountPaise: MONTHLY_PAISE,
     registrationFeePaise: 100_000,
     addOnsPaise: 80_000,
+    totalPaise: MONTHLY_PAISE + 180_000,
+    paidPaise: MONTHLY_PAISE + 180_000,
     sessionsAttended: 10,
     membershipStartDate: PERIOD_START,
     ...over,
@@ -321,6 +323,40 @@ describe('cancellation policy (spec 2.9)', () => {
       expect(verdict.refundPaise).toBe(0);
       expect(verdict.creditPaise).toBe(0);
     }
+  });
+
+  describe('when the member has not paid in full', () => {
+    // Every path that can return money: ₹4,800 is owed in total.
+    const paths = [
+      ['never attended', { refundIfNeverAttended: true }, 0],
+      ['carryover credit', { carryover: 'CARRYOVER_CREDIT', cancellationNoticeDays: 0 }, 10],
+      [
+        'part refund',
+        { carryover: 'NEITHER', cancellationRefundBps: 10_000, cancellationNoticeDays: 0 },
+        10,
+      ],
+    ] as const;
+
+    const returned = (refunds: object, sessionsAttended: number, paidPaise: number) => {
+      const verdict = evaluateCancellation({
+        config: makeConfig({ refunds }),
+        state: cancellationState({ sessionsAttended, paidPaise }),
+        request,
+      });
+      if (!verdict.allowed) throw new Error(verdict.reason);
+      return verdict.refundPaise + verdict.creditPaise;
+    };
+
+    it.each(paths)('returns nothing if nothing was paid (%s)', (_name, refunds, attended) => {
+      expect(returned(refunds, attended, 0)).toBe(0);
+    });
+
+    it.each(paths)('takes unpaid fees off first (%s)', (_name, refunds, attended) => {
+      const full = returned(refunds, attended, 480_000);
+      expect(full).toBeGreaterThan(0);
+      expect(returned(refunds, attended, 480_000 - 50_000)).toBe(full - 50_000);
+      expect(returned(refunds, attended, 100)).toBeLessThanOrEqual(100);
+    });
   });
 
   it('refuses to cancel an already-cancelled membership', () => {

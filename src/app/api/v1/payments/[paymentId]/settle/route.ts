@@ -1,53 +1,15 @@
-import { z } from 'zod';
-import { ok } from '@/lib/api/response';
-import { authedRoute, parseBody } from '@/lib/api/handler';
-import { failPayment, settlePayment } from '@/domain/money/payments';
-import { auditContextFrom } from '@/lib/audit';
-
-type Params = { paymentId: string };
-
-const bodySchema = z.discriminatedUnion('outcome', [
-  z.object({
-    outcome: z.literal('SUCCEEDED'),
-    gatewayPaymentId: z.string().min(1),
-    method: z.enum(['UPI', 'CARD', 'NETBANKING', 'WALLET', 'CASH', 'BANK_TRANSFER']).optional(),
-  }),
-  z.object({
-    outcome: z.literal('FAILED'),
-    reason: z.string().max(500).default('Payment was not completed.'),
-  }),
-]);
+import { ApiError } from '@/lib/api/errors';
+import { authedRoute } from '@/lib/api/handler';
 
 /**
  * POST /api/v1/payments/:paymentId/settle
  *
- * Client-side confirmation after the gateway checkout closes. The authoritative
- * settlement is the signed webhook; this exists so the app can move on without
- * waiting for it. Both paths are idempotent, so whichever arrives second is a
- * no-op — `alreadySettled: true`.
+ * Closed. A client cannot be trusted to say whether it paid, so a payment is
+ * settled only by the gateway's signed message.
+ *
+ * TODO(milestone 8): the Razorpay webhook calls `settlePayment` and
+ * `failPayment` after checking the signature, and this route goes away.
  */
-export const POST = authedRoute<Params>(async ({ request, params }) => {
-  const body = await parseBody(request, bodySchema);
-  const context = auditContextFrom(request);
-
-  if (body.outcome === 'FAILED') {
-    await failPayment({
-      paymentId: params.paymentId,
-      reason: body.reason,
-      // Give the batch place back so an abandoned checkout does not
-      // permanently shrink the batch.
-      releaseHold: true,
-      context,
-    });
-    return ok({ status: 'FAILED' });
-  }
-
-  const result = await settlePayment({
-    paymentId: params.paymentId,
-    gatewayPaymentId: body.gatewayPaymentId,
-    method: body.method,
-    context,
-  });
-
-  return ok(result);
+export const POST = authedRoute(() => {
+  throw ApiError.forbidden('Payments are confirmed by the payment provider, not by the app.');
 });
