@@ -1,5 +1,6 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { prisma } from '@/lib/db';
+import { resetEnvCache } from '@/lib/env';
 import { POST as login } from '@/app/api/v1/auth/login/route';
 import { POST as signup } from '@/app/api/v1/auth/signup/route';
 import { POST as verify } from '@/app/api/v1/auth/verify/route';
@@ -68,5 +69,26 @@ describe('signing up a number someone else registered first', () => {
     });
     expect((await confirm(await register('Parent', MINE), 'claim')).status).toBe(200);
     expect((await signIn(MINE)).status).toBe(200);
+  });
+});
+
+describe('a deployment that cannot send codes', () => {
+  beforeEach(async () => {
+    await resetDatabase();
+    process.env.OTP_DEV_MODE = 'false';
+    resetEnvCache();
+  });
+  afterEach(() => {
+    process.env.OTP_DEV_MODE = 'true';
+    resetEnvCache();
+  });
+
+  it('refuses a sign-up without leaving half an account behind', async () => {
+    const response = await call(signup, {
+      method: 'POST',
+      body: { name: 'New Parent', phone, password: MINE },
+    });
+    expect(response.status).toBe(403);
+    expect(await prisma.account.count()).toBe(0);
   });
 });

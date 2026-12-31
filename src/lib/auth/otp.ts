@@ -44,6 +44,16 @@ export interface OtpIssueResult {
   devCode?: string;
 }
 
+/** Call before writing anything that only makes sense if a code can follow. */
+export function assertCanSendCodes(): void {
+  // TODO(milestone 3): allow this once an SMS provider is wired up.
+  if (!env().OTP_DEV_MODE) {
+    throw ApiError.forbidden(
+      'Kyros cannot send text messages yet, so new sign-ups and sign-in codes are switched off.',
+    );
+  }
+}
+
 export async function issueOtp(params: {
   destination: string;
   channel: OtpChannel;
@@ -53,6 +63,7 @@ export async function issueOtp(params: {
 }): Promise<OtpIssueResult> {
   const { destination, channel, purpose, accountId, details } = params;
   const config = env();
+  assertCanSendCodes();
 
   // Rate limit: refuse a fresh code while the previous one is still young.
   const recent = await prisma.otpChallenge.findFirst({

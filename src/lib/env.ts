@@ -99,7 +99,10 @@ export function env(): Env {
         'CONSENT_VERIFIER=mock cannot ship. DPDP requires verifiable parent identity — use digilocker.',
       );
     }
-    if (!value.RAZORPAY_KEY_SECRET || !value.RAZORPAY_WEBHOOK_SECRET) {
+    // A staging copy holds demo data and has no way to take money, so it may run
+    // without payment keys. The two checks above apply to it all the same.
+    const takesPayments = value.APP_ENV !== 'staging';
+    if (takesPayments && (!value.RAZORPAY_KEY_SECRET || !value.RAZORPAY_WEBHOOK_SECRET)) {
       throw new Error('Razorpay credentials are required in production.');
     }
   }

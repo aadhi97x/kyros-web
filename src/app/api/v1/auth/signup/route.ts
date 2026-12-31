@@ -4,7 +4,7 @@ import { ApiError } from '@/lib/api/errors';
 import { created } from '@/lib/api/response';
 import { parseBody, route } from '@/lib/api/handler';
 import { checkPasswordPolicy, hashPassword } from '@/lib/auth/password';
-import { isValidIndianMobile, issueOtp, normalisePhone } from '@/lib/auth/otp';
+import { assertCanSendCodes, isValidIndianMobile, issueOtp, normalisePhone } from '@/lib/auth/otp';
 import { audit, auditContextFrom } from '@/lib/audit';
 
 const bodySchema = z.object({
@@ -25,6 +25,7 @@ const bodySchema = z.object({
  */
 export const POST = route(async ({ request }) => {
   const body = await parseBody(request, bodySchema);
+  assertCanSendCodes();
   const context = auditContextFrom(request);
 
   const phone = normalisePhone(body.phone);

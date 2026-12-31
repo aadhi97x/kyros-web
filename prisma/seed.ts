@@ -22,7 +22,16 @@ import { deriveIsMinor } from '../src/domain/player/age';
 
 const prisma = new PrismaClient();
 
-const PASSWORD = 'kyros-dev-2026';
+const LOCAL_PASSWORD = 'kyros-dev-2026';
+const PASSWORD = process.env.SEED_PASSWORD || LOCAL_PASSWORD;
+
+/** The local password is published in the README, so it never leaves this machine. */
+function assertPasswordFitsDatabase() {
+  const { hostname } = new URL(process.env.DATABASE_URL ?? '');
+  if (!['localhost', '127.0.0.1', '[::1]'].includes(hostname) && PASSWORD === LOCAL_PASSWORD) {
+    throw new Error('Set SEED_PASSWORD to a private value before seeding a hosted database.');
+  }
+}
 
 function yearsAgo(years: number): Date {
   const date = new Date();
@@ -43,6 +52,7 @@ async function reset() {
   if (process.env.NODE_ENV === 'production') {
     throw new Error('Refusing to seed a production database.');
   }
+  assertPasswordFitsDatabase();
   // Order matters — children before parents.
   await prisma.$transaction([
     prisma.auditEvent.deleteMany(),
@@ -617,7 +627,7 @@ async function main() {
   console.info(`
 Seed complete.
 
-  Password for every seeded account: ${PASSWORD}
+  Password for every seeded account: ${process.env.SEED_PASSWORD ? 'the SEED_PASSWORD you set' : PASSWORD}
 
   Club owner (gated club)     +919800000001  Bengaluru Strikers FC
   Club owner (open club)      +919800000002  Kochi Coastal Academy

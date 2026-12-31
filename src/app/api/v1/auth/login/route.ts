@@ -4,7 +4,7 @@ import { ApiError } from '@/lib/api/errors';
 import { ok } from '@/lib/api/response';
 import { parseBody, route } from '@/lib/api/handler';
 import { checkPassword } from '@/lib/auth/credentials';
-import { issueOtp, normalisePhone } from '@/lib/auth/otp';
+import { assertCanSendCodes, issueOtp, normalisePhone } from '@/lib/auth/otp';
 import { issueRefreshToken, signAccessToken } from '@/lib/auth/jwt';
 import { audit, auditContextFrom } from '@/lib/audit';
 
@@ -23,6 +23,7 @@ export const POST = route(async ({ request }) => {
   const phone = normalisePhone(body.phone);
 
   if (body.useOtp) {
+    assertCanSendCodes();
     // Do not reveal whether the number is registered — issue nothing but
     // respond identically either way.
     const account = await prisma.account.findUnique({ where: { phone }, select: { id: true } });

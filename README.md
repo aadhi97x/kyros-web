@@ -42,7 +42,7 @@ npm run db:seed
 npm run dev
 ```
 
-The dashboard is at `http://localhost:3000/dashboard`, the API at `/api/v1`.
+The dashboard is at `http://localhost:3000/dashboard` (sign in as a club owner or the platform admin), the API at `/api/v1`.
 
 Seeded accounts all share the password `kyros-dev-2026` — the seed output lists them.
 
@@ -131,7 +131,7 @@ Gate order encodes the product's priorities: **consent → demo → placement �
 
 **`Batch.activeCount` counts *claimed* places, not active members.** It is incremented by an atomic conditional `UPDATE … WHERE activeCount < capacity` at enrollment creation and released by `releaseBatchPlace()` on cancellation, rejection or failed payment. A SELECT-then-check inside a transaction is *not* sufficient at READ COMMITTED — two concurrent checkouts would both read 19/20 and both proceed.
 
-**Payments are idempotent twice over:** a unique `idempotencyKey` on create, and a unique `gatewayPaymentId` on settle. Gateways retry webhooks; the second delivery must be a no-op.
+**Payments are idempotent twice over:** a unique `idempotencyKey` on create, and a unique `gatewayPaymentId` on settle. Gateways retry webhooks; the second delivery must be a no-op. Until the Razorpay webhook arrives in milestone 8, nothing can settle a payment: the client-facing settle route refuses everyone.
 
 **Attendance sync is replay-safe.** The device generates a `clientMutationId` per mark; the response's `acknowledgedMutationIds` tells it exactly which queue items to drop — including rejected ones, so a permanently-invalid mark cannot block the queue forever. Conflicts resolve by *device* time, not arrival time.
 
@@ -158,11 +158,34 @@ Gate order encodes the product's priorities: **consent → demo → placement �
 
 ---
 
+## Hosted demo copy
+
+The demo copy runs on Vercel with a Supabase database, both in Mumbai. `vercel.json` sets the region; the rest is environment:
+
+| Variable | Value |
+|---|---|
+| `APP_ENV` | `staging` |
+| `APP_URL` | the public address |
+| `DATABASE_URL` | Supabase transaction pooler (port 6543) with `?schema=kyros&pgbouncer=true&connection_limit=1` |
+| `DIRECT_DATABASE_URL` | Supabase session pooler (port 5432) with `?schema=kyros` |
+| `JWT_SECRET` | its own random value |
+| `OTP_DEV_MODE` | `false` |
+| `CONSENT_VERIFIER` | `digilocker` |
+
+The tables live in a schema called `kyros`, not `public`, because Supabase serves `public` over its own web API.
+
+Without SMS, Razorpay and DigiLocker keys, the copy refuses new sign-ups, payments and parent verification. The seeded accounts sign in with a password.
+
+Migrations are not part of the build. With both database URLs set in the shell, run `npm run db:deploy`, and for a fresh set of demo data `npm run db:seed` with `SEED_PASSWORD` set. Seeding deletes everything first.
+
 ## Security & privacy
 
 - `.env` is git-ignored; `.env.example` documents every variable. Rotate anything that has ever been committed.
 - `env()` **refuses to boot production** with `OTP_DEV_MODE=true` or `CONSENT_VERIFIER=mock`, because either would ship a consent mechanism that verifies nothing.
 - RBAC is enforced server-side in `src/lib/auth/rbac.ts`. Club staff can only read players who actually have a relationship with their club.
+- The deployment decides how a parent is verified. A client cannot choose, each check backs one consent record, and a DigiLocker account must belong to an adult.
+- Sign-up details are stored with the code that was sent, and apply only once that code is entered.
+- The dashboard uses an HTTP-only session cookie. Owners see their own clubs only.
 - The audit log redacts passwords, OTPs, tokens, identity numbers and medical notes before writing.
 - Parent identity verification stores an **opaque hash**, never document contents.
 - No profiling or behavioural tracking of minors — `privacy.childProfilingEnabled` is a `z.literal(false)` and cannot be configured otherwise.
