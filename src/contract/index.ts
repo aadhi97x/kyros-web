@@ -636,6 +636,18 @@ export const membershipsResponseSchema = z.object({
       memberships: z.array(membershipSchema),
     }),
   ),
+  /** Started at a club and not a member there yet, so that nobody loses their place. */
+  joining: z.array(
+    z.object({
+      clubId: id,
+      clubName: z.string(),
+      playerId: id,
+      playerName: z.string(),
+      step: z.enum(['DEMO_BOOKED', 'DEMO_DONE', 'WAITLIST']),
+      /** When the demo is or was; null on a waitlist. */
+      at: isoDate.nullable(),
+    }),
+  ),
 });
 
 export const cancelResultSchema = z.object({
@@ -873,6 +885,8 @@ export const coachSessionSchema = z.object({
   /** The batch's topics to choose from. */
   syllabus: z.array(z.string()),
   notes: z.string().nullable(),
+  /** When a coach can no longer mark it; null for the owner, who always can. */
+  marksCloseAt: isoDate.nullable(),
   batch: named.extend({ mode: trainingModeSchema }),
   club: named,
   centre: named.extend({

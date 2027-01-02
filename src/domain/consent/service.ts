@@ -354,7 +354,7 @@ export async function assertMayProcess(playerProfileId: string, scope: ConsentSc
 
   if (!status.satisfied) {
     throw ApiError.consentRequired(
-      'Verified guardian consent is required before this player’s data can be processed.',
+      'A parent needs to give their permission for this player first.',
     );
   }
 

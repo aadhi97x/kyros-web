@@ -147,6 +147,10 @@ export async function syncAttendance(input: SyncAttendanceInput): Promise<SyncAt
   return result;
 }
 
+/** Until when a coach may mark or correct a session. */
+export const marksCloseAt = (endsAt: Date, config: ReturnType<typeof parseClubConfig>) =>
+  new Date(endsAt.getTime() + config.attendance.editWindowHours * 3_600_000);
+
 type EntryOutcome = 'APPLIED' | 'DUPLICATE' | 'SUPERSEDED';
 
 async function applyEntry(params: {
@@ -174,20 +178,13 @@ async function applyEntry(params: {
 
   // A coach may correct a mark for a while. The owner can always. What counts is
   // when it was tapped, so a phone that was offline still gets its marks in.
-  const closesAt = session.endsAt.getTime() + config.attendance.editWindowHours * 3_600_000;
-  if (coachId && effectiveDeviceTime.getTime() > closesAt) {
+  if (coachId && effectiveDeviceTime > marksCloseAt(session.endsAt, config)) {
     throw ApiError.policyViolation('It is too late to change this session. Ask the club owner.');
   }
 
-  // Auto-upgrade PRESENT to LATE past the club's threshold, so the coach does
-  // not have to watch the clock while marking a roster of thirty.
-  let status: AttendanceMark = entry.status;
-  if (status === 'PRESENT' && config.attendance.lateThresholdMinutes > 0) {
-    const minutesAfterStart = (effectiveDeviceTime.getTime() - session.startsAt.getTime()) / 60_000;
-    if (minutesAfterStart > config.attendance.lateThresholdMinutes) {
-      status = 'LATE';
-    }
-  }
+  // The coach's tap is what counts. Many mark the whole group at the end, so
+  // the time of the tap says nothing about who came late.
+  const status: AttendanceMark = entry.status;
 
   // Exact replay of a mutation we already stored.
   const byMutationId = await prisma.attendance.findUnique({

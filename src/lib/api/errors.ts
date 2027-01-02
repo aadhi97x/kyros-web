@@ -80,7 +80,7 @@ export class ApiError extends Error {
   static conflict(message: string, details?: unknown) {
     return new ApiError('CONFLICT', message, details);
   }
-  static consentRequired(message = 'Verified guardian consent is required before this can proceed.') {
+  static consentRequired(message = 'A parent needs to give their permission for this player first.') {
     return new ApiError('CONSENT_REQUIRED', message);
   }
   static policyViolation(message: string, details?: unknown) {

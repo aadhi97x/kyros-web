@@ -8,6 +8,8 @@ import { assertCanManageBatch, assertClubOwner, assertClubStaff, clubAccessOf } 
 import type { Actor } from '@/lib/auth/session';
 import { playersConsentingTo } from '../consent/service';
 import { ageInYearsOn } from '../player/age';
+import { marksCloseAt } from '../attendance/service';
+import { parseClubConfigSafe } from '@/domain/config/engine';
 import { rostersOf } from '../schedule/service';
 
 /** The scope a parent allows for their child's picture. */
@@ -198,7 +200,7 @@ export async function staffSessions(
           mode: true,
           syllabus: true,
           coach: { select: { id: true, name: true } },
-          club: { select: { id: true, name: true } },
+          club: { select: { id: true, name: true, config: true } },
         },
       },
       coach: { select: { id: true, name: true } },
@@ -260,10 +262,15 @@ export async function staffSessions(
       syllabus: syllabusTitles(session.batch.syllabus),
       notes: session.notes,
       batch: { id: session.batch.id, name: session.batch.name, mode: session.batch.mode },
-      club: session.batch.club,
+      club: { id: session.batch.club.id, name: session.batch.club.name },
       centre: session.centre,
       coach,
       checkedInAt: checkIn?.checkedInAt ?? null,
+      // Owners can always correct; a coach for as long as the club allows.
+      marksCloseAt:
+        clubAccessOf(actor, session.batch.club.id) === 'OWNER'
+          ? null
+          : marksCloseAt(session.endsAt, parseClubConfigSafe(session.batch.club.config).config),
       attendanceComplete: expected.length > 0 && expected.every((row) => row.currentMark !== null),
       roster,
     };

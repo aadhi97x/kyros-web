@@ -87,4 +87,43 @@ describe('attendance sync', () => {
     expect(second.acknowledgedMutationIds).toContain('mark-unlucky');
     expect(await prisma.attendance.count()).toBe(2);
   });
+
+  it('keeps the coach’s word when marking at the end, and closes after the club’s hours', async () => {
+    const { batch, pkg, centre, coach, coachAccount, owner } = await createClub();
+    const player = await createPlayer((await createAccount()).id);
+    await prisma.membership.create({
+      data: { playerProfileId: player.id, batchId: batch.id, packageId: pkg.id, status: 'ACTIVE', totalPaise: 0 },
+    });
+    const ended = (hoursAgo: number) =>
+      prisma.session.create({
+        data: {
+          batchId: batch.id,
+          centreId: centre.id,
+          coachId: coach.id,
+          startsAt: new Date(Date.now() - (hoursAgo + 1) * 3_600_000),
+          endsAt: new Date(Date.now() - hoursAgo * 3_600_000),
+        },
+      });
+    const mark = async (sessionId: string, token: string, clientMutationId: string) =>
+      (
+        await call(sync, {
+          method: 'POST',
+          token,
+          params: { sessionId },
+          body: {
+            entries: [
+              { playerProfileId: player.id, status: 'PRESENT', recordedAtDevice: new Date().toISOString(), clientMutationId },
+            ],
+          },
+        })
+      ).data as SyncResult;
+
+    const today = await ended(1);
+    await mark(today.id, coachAccount.token, 'mark-after-the-end');
+    expect((await prisma.attendance.findFirstOrThrow()).status).toBe('PRESENT');
+
+    const lastWeek = await ended(24 * 7);
+    expect((await mark(lastWeek.id, coachAccount.token, 'mark-too-late')).rejected).toHaveLength(1);
+    expect((await mark(lastWeek.id, owner.token, 'mark-by-owner')).applied).toBe(1);
+  });
 });

@@ -388,7 +388,7 @@ describe('running a club on the web', () => {
   it('saves the rules as they were sent', async () => {
     const { club, owner } = await createClub();
     await signIn(owner);
-    const numbers = { demoNotice: 2, trialCount: 1, waitlistSize: 5, ageTolerance: 1, splits: 4, gapDays: 20, upfront: 25, graceDays: 2, pauseMin: 7, pauseMax: 40, pauseNotice: 1, pauseProof: 10, cancelNotice: 15, cancelRefund: 50, neverAttendedDays: 5, lateMinutes: 10, editHours: 12, misses: 2, lookback: 21, remindHours: 3 };
+    const numbers = { demoNotice: 2, trialCount: 1, waitlistSize: 5, ageTolerance: 1, splits: 4, gapDays: 20, upfront: 25, graceDays: 2, pauseMin: 7, pauseMax: 40, pauseNotice: 1, pauseProof: 10, cancelNotice: 15, cancelRefund: 50, neverAttendedDays: 5, editHours: 12, misses: 2, lookback: 21, remindHours: 3 };
     const sent = { ...numbers, demo: true, demoFee: 150, batchAssignment: 'COACH_ASSIGNED', approval: true, waitlist: true, partPayment: true, pause: true, INJURY: true, carryover: 'NEITHER', geofence: 'REJECT', batchChat: true, postFrom: '08:00', postTo: '21:00' };
     ok(await clubActions.saveRules(club.id, form(sent)));
     const { config } = await prisma.club.findUniqueOrThrow({ where: { id: club.id } });

@@ -863,7 +863,7 @@ export async function applyDueChanges(now = new Date()): Promise<void> {
  * per account, so the wallet is returned alongside rather than per child.
  */
 export async function myMemberships(accountId: string) {
-  const [profiles, account] = await Promise.all([
+  const [profiles, account, demos, waiting] = await Promise.all([
     prisma.playerProfile.findMany({
       where: { accountId, status: 'ACTIVE' },
       include: {
@@ -899,10 +899,60 @@ export async function myMemberships(accountId: string) {
       where: { id: accountId },
       select: { walletBalancePaise: true },
     }),
+    prisma.demoBooking.findMany({
+      where: {
+        playerProfile: { accountId, status: 'ACTIVE' },
+        status: { in: ['REQUESTED', 'CONFIRMED', 'COMPLETED'] },
+        scheduledAt: { gt: new Date(Date.now() - 30 * 86_400_000) },
+      },
+      orderBy: { scheduledAt: 'desc' },
+      include: { club: { select: { name: true } } },
+    }),
+    prisma.waitlistEntry.findMany({
+      where: { playerProfile: { accountId, status: 'ACTIVE' }, removedAt: null },
+      include: { batch: { select: { clubId: true, club: { select: { name: true } } } } },
+    }),
   ]);
+
+  // One line for each player and club, and none once there is a membership.
+  const joining = new Map<
+    string,
+    { clubId: string; clubName: string; playerId: string; step: 'DEMO_BOOKED' | 'DEMO_DONE' | 'WAITLIST'; at: Date | null }
+  >();
+  for (const { batch, playerProfileId } of waiting) {
+    joining.set(`${playerProfileId}:${batch.clubId}`, {
+      clubId: batch.clubId,
+      clubName: batch.club.name,
+      playerId: playerProfileId,
+      step: 'WAITLIST',
+      at: null,
+    });
+  }
+  for (const demo of demos) {
+    const key = `${demo.playerProfileId}:${demo.clubId}`;
+    if (joining.has(key)) continue;
+    joining.set(key, {
+      clubId: demo.clubId,
+      clubName: demo.club.name,
+      playerId: demo.playerProfileId,
+      step: demo.status === 'COMPLETED' ? 'DEMO_DONE' : 'DEMO_BOOKED',
+      at: demo.scheduledAt,
+    });
+  }
+  const names = new Map(profiles.map((profile) => [profile.id, profile.fullName]));
+  const members = new Set(
+    profiles.flatMap((profile) =>
+      profile.memberships
+        .filter((membership) => !['CANCELLED', 'EXPIRED'].includes(membership.status))
+        .map((membership) => `${profile.id}:${membership.batch.club.id}`),
+    ),
+  );
 
   return {
     walletBalancePaise: account.walletBalancePaise,
+    joining: [...joining]
+      .filter(([key]) => !members.has(key))
+      .map(([, row]) => ({ ...row, playerName: names.get(row.playerId) ?? '' })),
     players: profiles.map((profile) => ({
       id: profile.id,
       fullName: profile.fullName,

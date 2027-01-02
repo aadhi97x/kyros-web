@@ -146,7 +146,6 @@ export async function saveRules(clubId: string, form: FormData): Result {
           neverAttendedWindowDays: whole(form, 'neverAttendedDays'),
         },
         attendance: {
-          lateThresholdMinutes: whole(form, 'lateMinutes'),
           absenteeFollowUpAfterMisses: whole(form, 'misses'),
           absenteeLookbackDays: whole(form, 'lookback'),
           editWindowHours: whole(form, 'editHours'),

@@ -138,8 +138,6 @@ const attendanceConfigSchema = z.object({
    * already modelled; `assertBuildSupported` gates what may actually be saved.
    */
   method: z.enum(attendanceMethods).default('COACH_TAP'),
-  /** Minutes after session start beyond which a present mark becomes LATE. */
-  lateThresholdMinutes: z.number().int().min(0).max(120).default(15),
   /** Spec 3.7 absentee follow-up trigger. */
   absenteeFollowUpAfterMisses: z.number().int().min(1).max(20).default(3),
   /** Window the miss count is measured over. */

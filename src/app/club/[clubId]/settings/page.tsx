@@ -136,7 +136,6 @@ export default async function SettingsPage({ params }: { params: Promise<{ clubI
 
           <Group title="Attendance">
             <Grid>
-              {num('lateMinutes', 'Late after, minutes', config.attendance.lateThresholdMinutes, { max: 120 })}
               {num('editHours', 'Coaches can correct it for, hours', config.attendance.editWindowHours, { max: 168 })}
               {num('misses', 'Show players who missed', config.attendance.absenteeFollowUpAfterMisses, { min: 1, max: 20, hint: 'sessions' })}
               {num('lookback', 'within the last', config.attendance.absenteeLookbackDays, { min: 7, max: 180, hint: 'days' })}

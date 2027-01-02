@@ -29,6 +29,7 @@ export function integrationEnv() {
     // A throwaway value for tests only.
     JWT_SECRET: 'integration-tests-only-not-a-real-secret',
     OTP_DEV_MODE: 'true',
+    PHONE_VERIFICATION: 'required',
     CONSENT_VERIFIER: 'mock',
   };
 }

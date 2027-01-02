@@ -20,6 +20,7 @@ import { notify } from '@/lib/notify';
 import { assertClubOwner, assertVenueOwner } from '@/lib/auth/rbac';
 import type { Actor } from '@/lib/auth/session';
 import { env } from '@/lib/env';
+import { showDateTime } from '@/lib/ist';
 import { payAtGround } from '../venue/service';
 import { syncBatchThread } from '../chat/service';
 import { activateIfPaid } from '../membership/places';
@@ -134,7 +135,7 @@ async function whatIsOwed(target: {
       type: 'TURF_BOOKING',
       amountPaise: booking.amountPaise,
       accountId: booking.bookedByAccountId,
-      label: booking.venue.name,
+      label: `Turf, ${showDateTime(booking.startsAt)}`,
       venueId: booking.venueId,
       bookingId: booking.id,
       payee: booking.venue,
