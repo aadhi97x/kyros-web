@@ -7,6 +7,7 @@ import { readdirSync } from 'node:fs';
 import { join, sep } from 'node:path';
 import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { prisma } from '@/lib/db';
+import { fileUrl } from '@/lib/files';
 import { call, createAccount, createClub, createPlayer, resetDatabase } from './fixtures';
 
 // ---------------------------------------------------------------------------
@@ -41,6 +42,7 @@ async function createWorld() {
       communication: {
         chatEnabled: true,
         batchChatEnabled: true,
+        directChatEnabled: true,
         memberPostingHours: { startMinute: 0, endMinute: 1439 },
       },
     },
@@ -81,6 +83,9 @@ async function createWorld() {
       totalPaise: 200_000,
     },
   });
+  const instalment = await prisma.instalment.create({
+    data: { membershipId: membership.id, sequence: 1, amountPaise: 200_000, dueDate: new Date() },
+  });
   const payment = await prisma.payment.create({
     data: {
       accountId: parent.id,
@@ -111,6 +116,7 @@ async function createWorld() {
       playerProfileId: player.id,
       accountId: parent.id,
       scheduledAt: noon,
+      feedbackRecordedAt: noon,
     },
   });
   const thread = await prisma.chatThread.create({
@@ -128,7 +134,51 @@ async function createWorld() {
     },
   });
 
-  return { ...ours, tokens, player, membership, payment, session, slot, demo, thread };
+  const message = await prisma.chatMessage.create({
+    data: { threadId: thread.id, senderAccountId: parent.id, body: 'hello' },
+  });
+  const assessment = await prisma.assessment.create({
+    data: { playerProfileId: player.id, coachId: ours.coach.id, skillRatings: {} },
+  });
+  const venue = await prisma.venue.create({
+    data: {
+      ownerAccountId: venueOwner.id,
+      name: 'Our turf',
+      address: '2 Test Road',
+      city: 'Kochi',
+      latitude: 9.98,
+      longitude: 76.28,
+      hourlyRatePaise: 100_000,
+      status: 'PUBLISHED',
+    },
+  });
+  const game = (hours: number) => ({
+    venueId: venue.id,
+    bookedByAccountId: parent.id,
+    startsAt: new Date(Date.now() + hours * 3_600_000),
+    endsAt: new Date(Date.now() + (hours + 1) * 3_600_000),
+    status: 'CONFIRMED' as const,
+    amountPaise: 100_000,
+  });
+  await prisma.booking.create({ data: game(-48) });
+  const booking = await prisma.booking.create({ data: game(48) });
+
+  return {
+    ...ours,
+    tokens,
+    player,
+    membership,
+    instalment,
+    payment,
+    session,
+    slot,
+    demo,
+    thread,
+    message,
+    assessment,
+    venue,
+    booking,
+  };
 }
 
 type World = Awaited<ReturnType<typeof createWorld>>;
@@ -147,6 +197,12 @@ interface Rule {
 const ofClub = (w: World) => ({ clubId: w.club.id });
 const ofPlayer = (w: World) => ({ playerId: w.player.id });
 const ofMembership = (w: World) => ({ membershipId: w.membership.id });
+const ofSession = (w: World) => ({ sessionId: w.session.id });
+const ofDemo = (w: World) => ({ demoId: w.demo.id });
+const ofVenue = (w: World) => ({ venueId: w.venue.id });
+const ofFee = (w: World) => ({ instalmentId: w.instalment.id });
+const RUNS_BATCH: Person[] = ['coach', 'owner', 'admin'];
+const ANY_STAFF: Person[] = ['coach', 'colleague', 'otherCoach', 'owner', 'otherOwner'];
 const ofThread = (w: World) => ({ threadId: w.thread.id });
 const choice = (w: World) => ({
   playerProfileId: w.player.id,
@@ -159,6 +215,22 @@ const day = (offset: number) => new Date(Date.now() + offset * 86_400_000).toISO
 const RULES: Record<string, Rule> = {
   'GET accounts/me': { allowed: SIGNED_IN },
   'PATCH accounts/me': { allowed: SIGNED_IN, body: () => ({ name: 'New name' }) },
+
+  // A wrong password, so that nothing is deleted.
+  'DELETE accounts/me': { allowed: SIGNED_IN, body: () => ({ password: 'wrong' }) },
+  'POST auth/password': {
+    allowed: SIGNED_IN,
+    body: () => ({ currentPassword: 'wrong', newPassword: 'long-enough-Pass-2' }),
+  },
+  'POST files': { allowed: SIGNED_IN, body: () => ({ kind: 'PLAYER_PHOTO', base64: 'AAAA' }) },
+  // The signature in the address decides. See files.test.ts.
+  'GET files/[fileId]': {
+    allowed: PEOPLE,
+    params: () => ({ fileId: 'none' }),
+    query: () => Object.fromEntries(new URL(fileUrl('file:none')).searchParams),
+  },
+  'GET notifications': { allowed: SIGNED_IN },
+  'PATCH notifications': { allowed: SIGNED_IN, body: () => ({}) },
 
   // Signing in. Who may pass is settled by the password or code: see
   // sign-in.test.ts and codes.test.ts.
@@ -187,11 +259,39 @@ const RULES: Record<string, Rule> = {
   'POST clubs/[clubId]/publish': { allowed: OWNER, params: ofClub },
   'GET clubs/[clubId]/absentees': { allowed: STAFF, params: ofClub },
 
-  // Marks and check-ins are recorded against a coach, so an owner who is not
-  // also one cannot make them.
-  'GET sessions/today': { allowed: ['coach', 'colleague', 'otherCoach', 'owner', 'otherOwner'] },
+  'GET clubs/[clubId]/reviews': { allowed: PEOPLE, params: ofClub },
+  // Only somebody who has trained there.
+  'PUT clubs/[clubId]/reviews': { allowed: PARENT, params: ofClub, body: () => ({ rating: 5 }) },
+  'GET clubs/[clubId]/id-check': { allowed: STAFF, params: ofClub, query: () => ({ code: '123456' }) },
+  'POST clubs/[clubId]/id-check': {
+    allowed: STAFF,
+    params: ofClub,
+    body: () => ({ code: '123456', documentType: 'Passport' }),
+  },
+  'GET clubs/[clubId]/players/[playerId]': {
+    allowed: STAFF,
+    params: (w) => ({ ...ofClub(w), ...ofPlayer(w) }),
+  },
+
+  'GET sessions/today': { allowed: [...ANY_STAFF, 'admin'] },
+  'GET sessions': {
+    allowed: [...ANY_STAFF, 'admin'],
+    query: () => ({ from: day(0).slice(0, 10), to: day(7).slice(0, 10) }),
+  },
+  'PATCH sessions/[sessionId]': {
+    allowed: RUNS_BATCH,
+    params: ofSession,
+    body: () => ({ notes: 'Short passing' }),
+  },
+  'DELETE sessions/[sessionId]': { allowed: RUNS_BATCH, params: ofSession, body: () => ({}) },
+  'POST sessions/[sessionId]/booking': { allowed: PARENT, params: ofSession, body: choice },
+  'DELETE sessions/[sessionId]/booking': { allowed: PARENT, params: ofSession, body: choice },
+  'GET schedule': { allowed: SIGNED_IN },
+  'GET coach/batches': { allowed: ANY_STAFF },
+  'GET coach/demos': { allowed: ANY_STAFF },
+
   'POST sessions/[sessionId]/attendance': {
-    allowed: ['coach'],
+    allowed: RUNS_BATCH,
     params: (w) => ({ sessionId: w.session.id }),
     body: (w) => ({
       entries: [
@@ -225,6 +325,19 @@ const RULES: Record<string, Rule> = {
     body: () => ({ body: 'hello' }),
   },
 
+  'POST chat/threads': { allowed: PARENT, body: ofClub },
+  'PATCH chat/threads/[threadId]': {
+    allowed: ['parent', 'coach', 'owner'],
+    params: ofThread,
+    body: () => ({ muted: true }),
+  },
+  'DELETE chat/messages/[messageId]': {
+    allowed: ['parent', 'coach', 'owner'],
+    params: (w) => ({ messageId: w.message.id }),
+  },
+
+  'PATCH demos/[demoId]': { allowed: PARENT, params: ofDemo },
+  'DELETE demos/[demoId]': { allowed: ['parent', 'owner', 'admin'], params: ofDemo },
   'GET demos': { allowed: SIGNED_IN, query: ofClub },
   'POST demos': {
     allowed: PARENT,
@@ -232,7 +345,7 @@ const RULES: Record<string, Rule> = {
   },
   'POST demos/[demoId]/feedback': {
     allowed: STAFF,
-    params: (w) => ({ demoId: w.demo.id }),
+    params: ofDemo,
     body: () => ({ coachFeedback: 'Good first touch' }),
   },
 
@@ -240,6 +353,25 @@ const RULES: Record<string, Rule> = {
   'POST players': {
     allowed: SIGNED_IN,
     body: () => ({ fullName: 'New Player', dateOfBirth: '2015-01-01' }),
+  },
+  'GET players/[playerId]': { allowed: PARENT, params: ofPlayer },
+  'PATCH players/[playerId]': { allowed: PARENT, params: ofPlayer, body: () => ({ heightCm: 150 }) },
+  'DELETE players/[playerId]': { allowed: PARENT, params: ofPlayer },
+  'GET players/[playerId]/progress': { allowed: PARENT, params: ofPlayer },
+  'POST players/[playerId]/assessments': {
+    allowed: RUNS_BATCH,
+    params: ofPlayer,
+    body: (w) => ({ batchId: w.batch.id, skillRatings: { Passing: 4 } }),
+  },
+  'POST assessments/[assessmentId]/publish': {
+    allowed: RUNS_BATCH,
+    params: (w) => ({ assessmentId: w.assessment.id }),
+  },
+  // Staff can neither start consent nor answer for the parent.
+  'POST players/[playerId]/consent/id-check': {
+    allowed: PARENT,
+    params: ofPlayer,
+    body: (w) => ({ ...ofClub(w), scopes: ['ENROLLMENT_ADMIN', 'ATTENDANCE_RECORDS'] }),
   },
   'GET players/[playerId]/consent': { allowed: PARENT, params: ofPlayer },
   'POST players/[playerId]/consent': {
@@ -258,6 +390,12 @@ const RULES: Record<string, Rule> = {
   'GET enrollment': { allowed: PARENT, query: choice },
   'POST enrollment': { allowed: PARENT, body: choice },
   'POST enrollment/waitlist': { allowed: PARENT, body: choice },
+  'GET enrollment/trial': { allowed: SIGNED_IN, query: choice },
+  'POST enrollment/trial': {
+    allowed: PARENT,
+    body: (w) => ({ ...choice(w), ...ofSession(w) }),
+  },
+  'POST enrollment/placement': { allowed: PARENT, body: choice },
   'DELETE enrollment/waitlist': { allowed: PARENT, body: choice },
 
   'GET memberships': { allowed: SIGNED_IN },
@@ -273,21 +411,47 @@ const RULES: Record<string, Rule> = {
   },
   'DELETE memberships/[membershipId]/pause': { allowed: PARENT, params: ofMembership },
 
-  'GET payments': { allowed: SIGNED_IN },
-  'POST payments': {
+  'GET memberships/[membershipId]/package': { allowed: PARENT, params: ofMembership },
+  'POST memberships/[membershipId]/package': {
     allowed: PARENT,
-    body: (w) => ({ type: 'MEMBERSHIP_FEE', amountPaise: 1, membershipId: w.membership.id }),
+    params: ofMembership,
+    body: () => ({ packageId: 'none' }),
   },
-  // Closed to everyone until the payment provider confirms payments.
-  'POST payments/[paymentId]/settle': {
-    allowed: [],
-    params: (w) => ({ paymentId: w.payment.id }),
+  'POST memberships/[membershipId]/charges': { allowed: PARENT, params: ofMembership },
+  'DELETE memberships/[membershipId]/charges': {
+    allowed: PARENT,
+    params: ofMembership,
+    body: () => ({ instalmentId: 'none' }),
+  },
+
+  'GET payments': { allowed: SIGNED_IN },
+  'POST payments': { allowed: PARENT, body: (w) => ({ ...ofFee(w), method: 'CASH' }) },
+  'GET payments/options': { allowed: PARENT, query: ofFee },
+  // Razorpay's signature, and the cron secret, are what opens these.
+  'POST payments/webhook': { allowed: [], body: () => ({ event: 'payment.captured' }) },
+  'GET jobs': { allowed: [] },
+
+  'GET venues': { allowed: PEOPLE },
+  'GET venues/[venueId]': { allowed: PEOPLE, params: ofVenue },
+  'PUT venues/[venueId]/reviews': { allowed: PARENT, params: ofVenue, body: () => ({ rating: 4 }) },
+  'GET bookings': { allowed: SIGNED_IN },
+  'POST bookings': {
+    allowed: SIGNED_IN,
+    body: (w) => ({ ...ofVenue(w), startsAt: day(3), endsAt: day(4) }),
+  },
+  'DELETE bookings/[bookingId]': {
+    allowed: ['parent', 'venueOwner', 'admin'],
+    params: (w) => ({ bookingId: w.booking.id }),
+    body: () => ({}),
   },
 };
 
 // ---------------------------------------------------------------------------
 // The checks
 // ---------------------------------------------------------------------------
+
+/** Opened by something other than an account, so an account's token is as good as none. */
+const NO_ACCOUNT = ['POST auth/refresh', 'POST payments/webhook', 'GET jobs'];
 
 type Handler = Parameters<typeof call<Record<string, string>>>[0];
 const METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'];
@@ -331,7 +495,7 @@ describe('who may call', () => {
     // Refusals first: what an allowed caller does may change the data.
     for (const who of PEOPLE.filter((person) => !allowed.includes(person))) {
       const { status } = await ask(key, world, who);
-      const expected = who === 'nobody' || key === 'POST auth/refresh' ? 401 : 403;
+      const expected = who === 'nobody' || NO_ACCOUNT.includes(key) ? 401 : 403;
       expect({ who, status }).toEqual({ who, status: expected });
     }
     for (const who of allowed) {
@@ -342,8 +506,34 @@ describe('who may call', () => {
   });
 
   it('keeps one club’s and family’s records out of everyone else’s lists', async () => {
-    const lists = ['GET clubs', 'GET sessions/today', 'GET chat/threads', 'GET players', 'GET memberships', 'GET payments'];
-    const secrets = [world.club, world.player, world.session, world.thread, world.membership, world.payment];
+    const lists = [
+      'GET clubs',
+      'GET sessions/today',
+      'GET sessions',
+      'GET schedule',
+      'GET coach/batches',
+      'GET coach/demos',
+      'GET chat/threads',
+      'GET players',
+      'GET memberships',
+      'GET payments',
+      'GET bookings',
+    ];
+    const secrets = [
+      world.club,
+      world.player,
+      world.session,
+      world.thread,
+      world.membership,
+      world.payment,
+      world.booking,
+      world.demo,
+    ];
+    await prisma.payment.update({ where: { id: world.payment.id }, data: { status: 'PENDING' } });
+    await prisma.session.update({
+      where: { id: world.session.id },
+      data: { endsAt: new Date(Date.now() + 3_600_000) },
+    });
 
     for (const key of lists) {
       const seen = async (who: Person) => JSON.stringify((await ask(key, world, who)).data ?? null);

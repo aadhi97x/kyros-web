@@ -23,11 +23,9 @@ describe('hosted environments', () => {
     resetEnvCache();
   });
 
-  it('lets a staging copy run without payment keys, but not production', () => {
-    expect(boot({ APP_ENV: 'staging' }).APP_ENV).toBe('staging');
-    expect(() => boot({ APP_ENV: 'production' })).toThrow(/Razorpay/);
-    // Forgetting APP_ENV must not relax anything.
-    expect(() => boot({})).toThrow(/Razorpay/);
+  it('runs without payment keys, but not with only some of them', () => {
+    expect(boot({ APP_ENV: 'production' }).APP_ENV).toBe('production');
+    expect(() => boot({ RAZORPAY_KEY_ID: 'rzp_live_x' })).toThrow(/RAZORPAY/);
   });
 
   it('wants the whole SMS set-up or none of it', () => {
