@@ -13,6 +13,7 @@
 
 import { z } from 'zod';
 import { prisma, type Prisma } from '@/lib/db';
+import { fileUrl } from '@/lib/files';
 import { parseClubConfigSafe, primaryCallToAction, toMemberFacingConfig } from '../config/engine';
 
 const csv = (value: unknown) =>
@@ -182,7 +183,14 @@ export function buildCatalogWhere(filters: CatalogFilters): Prisma.BatchWhereInp
     if (filters.maxPricePaise !== undefined) {
       priceFilter.pricePaise = { ...(priceFilter.pricePaise as object), lte: filters.maxPricePaise };
     }
-    where.packages = { some: priceFilter };
+    where.AND = [
+      {
+        OR: [
+          { packages: { some: priceFilter } },
+          { club: { packages: { some: { ...priceFilter, batchId: null } } } },
+        ],
+      },
+    ];
   }
 
   where.club = clubFilter;
@@ -217,6 +225,10 @@ export async function searchCatalog(
             config: true,
             ratingAverage: true,
             ratingCount: true,
+            packages: {
+              where: { isActive: true, batchId: null },
+              select: { pricePaise: true, billingType: true, mode: true },
+            },
           },
         },
         centre: {
@@ -243,7 +255,10 @@ export async function searchCatalog(
     // parseClubConfigSafe, not parseClubConfig: one club with a broken config
     // must not take down the whole catalog.
     const { config } = parseClubConfigSafe(batch.club.config);
-    const cheapest = batch.packages[0] ?? null;
+    const cheapest =
+      [...batch.packages, ...batch.club.packages.filter((pkg) => pkg.mode === batch.mode)].sort(
+        (a, b) => a.pricePaise - b.pricePaise,
+      )[0] ?? null;
     const spotsLeft = Math.max(0, batch.capacity - batch.activeCount);
 
     return {
@@ -251,7 +266,7 @@ export async function searchCatalog(
       batchName: batch.name,
       clubId: batch.club.id,
       clubName: batch.club.name,
-      clubLogoUrl: batch.club.logoUrl,
+      clubLogoUrl: fileUrl(batch.club.logoUrl),
       centreId: batch.centre.id,
       centreName: batch.centre.name,
       city: batch.centre.city,
@@ -320,8 +335,13 @@ export async function clubDetail(clubId: string) {
           amenities: true,
         },
       },
+      packages: {
+        where: { isActive: true, batchId: null },
+        include: { addOns: true },
+      },
       batches: {
         where: { isActive: true },
+        orderBy: { name: 'asc' },
         include: {
           schedule: true,
           coach: { select: { id: true, name: true, photoUrl: true, qualification: true } },
@@ -344,7 +364,7 @@ export async function clubDetail(clubId: string) {
     id: club.id,
     name: club.name,
     slug: club.slug,
-    logoUrl: club.logoUrl,
+    logoUrl: fileUrl(club.logoUrl),
     description: club.description,
     contactEmail: club.contactEmail,
     contactPhone: club.contactPhone,
@@ -354,6 +374,11 @@ export async function clubDetail(clubId: string) {
     centres: club.centres,
     batches: club.batches.map((batch) => ({
       ...batch,
+      coach: batch.coach && { ...batch.coach, photoUrl: fileUrl(batch.coach.photoUrl) },
+      // A package without a batch is for every batch paid for the same way.
+      packages: [...batch.packages, ...club.packages.filter((pkg) => pkg.mode === batch.mode)].sort(
+        (a, b) => a.pricePaise - b.pricePaise,
+      ),
       spotsLeft: Math.max(0, batch.capacity - batch.activeCount),
     })),
     // Never the raw config — members have no business seeing absentee
