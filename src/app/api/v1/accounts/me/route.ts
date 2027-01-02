@@ -1,43 +1,33 @@
 import { z } from 'zod';
-import { prisma } from '@/lib/db';
-import { ok } from '@/lib/api/response';
+import { noContent, ok } from '@/lib/api/response';
 import { authedRoute, parseBody } from '@/lib/api/handler';
+import { auditContextFrom } from '@/lib/audit';
+import {
+  accountPatchSchema,
+  accountSummary,
+  requestErasure,
+  updateAccount,
+} from '@/domain/account/service';
+import { openInvitation } from '@/domain/club/invites';
 
 /** GET /api/v1/accounts/me */
-export const GET = authedRoute(async ({ actor }) => {
-  const account = await prisma.account.findUniqueOrThrow({
-    where: { id: actor.accountId },
-    select: {
-      id: true,
-      name: true,
-      email: true,
-      phone: true,
-      role: true,
-      type: true,
-      walletBalancePaise: true,
-      hasConsentOnFile: true,
-      createdAt: true,
-    },
-  });
-  return ok({ ...account, roles: actor.roles });
-});
-
-const patchSchema = z.object({
-  name: z.string().trim().min(2).max(100).optional(),
-  email: z.string().trim().email().max(200).optional(),
-  /** Spec 2.1: parent vs adult player, chosen right after verification. */
-  type: z.enum(['GUARDIAN', 'ADULT_PLAYER']).optional(),
-});
+export const GET = authedRoute(async ({ actor }) =>
+  ok({ ...(await accountSummary(actor)), invitation: await openInvitation(actor.accountId) }),
+);
 
 /** PATCH /api/v1/accounts/me */
-export const PATCH = authedRoute(async ({ request, actor }) => {
-  const body = await parseBody(request, patchSchema);
+export const PATCH = authedRoute(async ({ request, actor }) =>
+  ok({
+    ...(await updateAccount(actor, await parseBody(request, accountPatchSchema))),
+    invitation: await openInvitation(actor.accountId),
+  }),
+);
 
-  const account = await prisma.account.update({
-    where: { id: actor.accountId },
-    data: body,
-    select: { id: true, name: true, email: true, phone: true, role: true, type: true },
-  });
+const deleteSchema = z.object({ password: z.string().min(1).max(128) });
 
-  return ok({ ...account, roles: actor.roles });
+/** DELETE /api/v1/accounts/me: ends memberships now, erases the data in a week. */
+export const DELETE = authedRoute(async ({ request, actor }) => {
+  const { password } = await parseBody(request, deleteSchema);
+  await requestErasure(actor, password, auditContextFrom(request));
+  return noContent();
 });

@@ -1,5 +1,4 @@
 import { z } from 'zod';
-import { ApiError } from '@/lib/api/errors';
 import { ok } from '@/lib/api/response';
 import { authedRoute, parseBody } from '@/lib/api/handler';
 import { assertCanManageSession } from '@/lib/auth/rbac';
@@ -42,18 +41,11 @@ export const POST = authedRoute<Params>(async ({ request, params, actor }) => {
 
   const { clubId } = await assertCanManageSession(actor, params.sessionId);
 
-  // Owners marking attendance still need a coach record to attribute it to —
-  // spec 6 requires attendance to record who marked it.
-  const coachId = actor.coachIdByClub[clubId];
-  if (!coachId) {
-    throw ApiError.forbidden(
-      'Attendance must be recorded against a coach profile. Add yourself as a coach to mark attendance.',
-    );
-  }
-
   const result = await syncAttendance({
     sessionId: params.sessionId,
-    coachId,
+    // An owner who does not coach has no coach record; the audit log names them.
+    coachId: actor.coachIdByClub[clubId] ?? null,
+    actorAccountId: actor.accountId,
     entries: body.entries,
     context,
   });

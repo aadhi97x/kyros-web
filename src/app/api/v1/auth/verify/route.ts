@@ -4,9 +4,8 @@ import { ApiError } from '@/lib/api/errors';
 import { ok } from '@/lib/api/response';
 import { parseBody, route } from '@/lib/api/handler';
 import { normalisePhone, verifyOtp } from '@/lib/auth/otp';
-import { issueRefreshToken, signAccessToken } from '@/lib/auth/jwt';
+import { issueAppSession } from '@/lib/auth/issue-session';
 import { enforceLimits } from '@/lib/rate-limit';
-import { signedInAccount } from '@/lib/auth/roles';
 import { audit, auditContextFrom } from '@/lib/audit';
 
 const bodySchema = z.object({
@@ -46,7 +45,7 @@ export const POST = route(async ({ request }) => {
 
   const account = await prisma.account.findUnique({
     where: { phone },
-    select: { id: true, name: true, phone: true, role: true, type: true, status: true, claimedAt: true },
+    select: { id: true, name: true, phone: true, role: true, type: true, status: true, claimedAt: true, phoneVerifiedAt: true },
   });
 
   if (!account) throw ApiError.notFound('Account');
@@ -56,65 +55,40 @@ export const POST = route(async ({ request }) => {
   }
 
   // Nobody had proved they hold this number, so nothing typed in before counts.
-  const firstProof = account.status === 'PENDING_VERIFICATION';
+  const firstProof = account.phoneVerifiedAt === null;
   const claiming = body.purpose === 'claim' && account.claimedAt === null;
 
-  const updated = await prisma.account.update({
+  await prisma.account.update({
     where: { id: account.id },
     data: {
-      status: firstProof ? 'ACTIVE' : account.status,
+      status: 'ACTIVE',
       phoneVerifiedAt: new Date(),
-      lastLoginAt: new Date(),
       ...(body.accountType ? { type: body.accountType } : {}),
       // A sign-in code carries no details, so this clears the unproven password.
       ...(firstProof || claiming ? { passwordHash: proven.passwordHash } : {}),
       ...(firstProof && proven.name ? { name: proven.name, email: proven.email } : {}),
       ...(claiming ? { claimedAt: new Date(), claimToken: null } : {}),
     },
-    select: {
-      id: true,
-      name: true,
-      phone: true,
-      role: true,
-      type: true,
-      status: true,
-      clubsOwned: { select: { id: true } },
-      coachProfiles: { where: { isActive: true }, select: { id: true } },
-      venuesOwned: { select: { id: true } },
-    },
   });
 
-  const refresh = issueRefreshToken();
-  await prisma.refreshToken.create({
-    data: {
-      accountId: updated.id,
-      tokenHash: refresh.hash,
-      deviceId: body.deviceId,
-      expiresAt: refresh.expiresAt,
-    },
-  });
+  // Whoever was using the number without having proved it is signed out.
+  if (firstProof) {
+    await prisma.refreshToken.updateMany({
+      where: { accountId: account.id, revokedAt: null },
+      data: { revokedAt: new Date() },
+    });
+  }
 
-  const accessToken = await signAccessToken({
-    sub: updated.id,
-    role: updated.role,
-    coachId: updated.coachProfiles[0]?.id,
-    clubIds: updated.clubsOwned.map((club) => club.id),
-    venueIds: updated.venuesOwned.map((venue) => venue.id),
-  });
+  const session = await issueAppSession(account.id, body.deviceId);
 
   await audit({
-    action: body.purpose === 'claim' ? 'account.verified' : 'account.verified',
+    action: 'account.verified',
     entityType: 'Account',
-    entityId: updated.id,
-    actorAccountId: updated.id,
+    entityId: account.id,
+    actorAccountId: account.id,
     metadata: { purpose: body.purpose },
     context,
   });
 
-  return ok({
-    accessToken,
-    refreshToken: refresh.token,
-    expiresAt: refresh.expiresAt,
-    account: signedInAccount(updated),
-  });
+  return ok(session);
 });

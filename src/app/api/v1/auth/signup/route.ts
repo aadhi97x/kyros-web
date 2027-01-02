@@ -5,6 +5,8 @@ import { created } from '@/lib/api/response';
 import { parseBody, route } from '@/lib/api/handler';
 import { checkPasswordPolicy, hashPassword } from '@/lib/auth/password';
 import { assertCanSendCodes, isValidIndianMobile, issueOtp, normalisePhone } from '@/lib/auth/otp';
+import { issueAppSession } from '@/lib/auth/issue-session';
+import { env } from '@/lib/env';
 import { enforceLimits } from '@/lib/rate-limit';
 import { audit, auditContextFrom } from '@/lib/audit';
 
@@ -15,6 +17,7 @@ const bodySchema = z.object({
   password: z.string().min(8).max(128),
   /** Spec 2.1 — chosen after verification, but accepted here if already known. */
   accountType: z.enum(['GUARDIAN', 'ADULT_PLAYER']).optional(),
+  deviceId: z.string().max(200).optional(),
 });
 
 /**
@@ -26,7 +29,8 @@ const bodySchema = z.object({
  */
 export const POST = route(async ({ request }) => {
   const body = await parseBody(request, bodySchema);
-  assertCanSendCodes();
+  const verifyNow = env().PHONE_VERIFICATION === 'required';
+  if (verifyNow) assertCanSendCodes();
   const context = auditContextFrom(request);
 
   // This answer does say whether a number is taken, so slow down anyone asking in bulk.
@@ -65,6 +69,42 @@ export const POST = route(async ({ request }) => {
     passwordHash: await hashPassword(body.password),
   };
 
+  // Codes are switched off for now: the account works at once, and the number
+  // is checked at the first sign-in after they are switched on. An account that
+  // a club made for a family is not handed out this way.
+  const untouched = !existing || (existing.status === 'PENDING_VERIFICATION' && existing.origin !== 'COACH_CREATED');
+  if (!verifyNow && untouched) {
+    const data = {
+      ...details,
+      type: body.accountType ?? ('UNSET' as const),
+      status: 'ACTIVE' as const,
+      origin: body.accountType === 'ADULT_PLAYER' ? ('ADULT_SIGNUP' as const) : ('GUARDIAN_SIGNUP' as const),
+    };
+    const opened = await prisma.account.upsert({
+      where: { phone },
+      create: { ...data, phone, role: 'MEMBER' },
+      update: data,
+      select: { id: true },
+    });
+    await audit({
+      action: 'account.created',
+      entityType: 'Account',
+      entityId: opened.id,
+      actorAccountId: opened.id,
+      metadata: { phoneVerified: false },
+      context,
+    });
+    return created({
+      accountId: opened.id,
+      requiresClaim: false,
+      otp: null,
+      session: await issueAppSession(opened.id, body.deviceId),
+    });
+  }
+  if (!verifyNow) {
+    throw ApiError.conflict('An account already exists for this number. Sign in instead.');
+  }
+
   if (existing) {
     // Spec 2.1 third door: a coach registered this family as a walk-in and the
     // family is now claiming the login. That is a claim, not a duplicate.
@@ -80,6 +120,7 @@ export const POST = route(async ({ request }) => {
         accountId: existing.id,
         requiresClaim: true,
         otp: { challengeId: challenge.challengeId, expiresAt: challenge.expiresAt, devCode: challenge.devCode },
+        session: null,
         message: 'This number was registered by a club. Verify it to claim the account.',
       });
     }
@@ -96,6 +137,7 @@ export const POST = route(async ({ request }) => {
         accountId: existing.id,
         requiresClaim: false,
         otp: { challengeId: challenge.challengeId, expiresAt: challenge.expiresAt, devCode: challenge.devCode },
+        session: null,
         message: 'We sent you a new verification code.',
       });
     }
@@ -140,5 +182,6 @@ export const POST = route(async ({ request }) => {
       expiresAt: challenge.expiresAt,
       devCode: challenge.devCode,
     },
+    session: null,
   });
 });

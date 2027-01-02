@@ -14,6 +14,7 @@ import {
   renderNotice,
 } from '@/domain/consent/scopes';
 import { defaultVerifier } from '@/domain/consent/verification';
+import { waitingIdCheck } from '@/domain/consent/in-person';
 import { auditContextFrom } from '@/lib/audit';
 
 type Params = { playerId: string };
@@ -37,6 +38,8 @@ export const GET = authedRoute<Params>(async ({ params, actor }) => {
     // optional ones must be genuinely declinable.
     purposes: CONSENT_SCOPE_DEFINITIONS,
     verificationMethod: defaultVerifier().method,
+    /** A code the parent still has to show at the club. */
+    waitingCheck: await waitingIdCheck(params.playerId),
   });
 });
 

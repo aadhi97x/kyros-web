@@ -5,8 +5,8 @@ import { ok } from '@/lib/api/response';
 import { parseBody, route } from '@/lib/api/handler';
 import { checkPassword } from '@/lib/auth/credentials';
 import { assertCanSendCodes, issueOtp, normalisePhone } from '@/lib/auth/otp';
-import { issueRefreshToken, signAccessToken } from '@/lib/auth/jwt';
-import { signedInAccount } from '@/lib/auth/roles';
+import { issueAppSession } from '@/lib/auth/issue-session';
+import { env } from '@/lib/env';
 import { audit, auditContextFrom } from '@/lib/audit';
 
 const bodySchema = z.object({
@@ -44,7 +44,12 @@ export const POST = route(async ({ request }) => {
 
   const account = await checkPassword(phone, body.password, context);
 
-  if (account.status === 'PENDING_VERIFICATION') {
+  // Someone who signed up before codes could be sent proves the number now.
+  const unproven = account.status === 'ACTIVE' && account.phoneVerifiedAt === null;
+  if (
+    account.status === 'PENDING_VERIFICATION' ||
+    (unproven && env().PHONE_VERIFICATION === 'required')
+  ) {
     const challenge = await issueOtp({
       destination: phone,
       purpose: 'signup',
@@ -64,26 +69,7 @@ export const POST = route(async ({ request }) => {
     throw ApiError.forbidden('This account is not active. Contact support.');
   }
 
-  const refresh = issueRefreshToken();
-  await prisma.$transaction([
-    prisma.refreshToken.create({
-      data: {
-        accountId: account.id,
-        tokenHash: refresh.hash,
-        deviceId: body.deviceId,
-        expiresAt: refresh.expiresAt,
-      },
-    }),
-    prisma.account.update({ where: { id: account.id }, data: { lastLoginAt: new Date() } }),
-  ]);
-
-  const accessToken = await signAccessToken({
-    sub: account.id,
-    role: account.role,
-    coachId: account.coachProfiles[0]?.id,
-    clubIds: account.clubsOwned.map((club) => club.id),
-    venueIds: account.venuesOwned.map((venue) => venue.id),
-  });
+  const session = await issueAppSession(account.id, body.deviceId);
 
   await audit({
     action: 'account.login',
@@ -93,10 +79,5 @@ export const POST = route(async ({ request }) => {
     context,
   });
 
-  return ok({
-    accessToken,
-    refreshToken: refresh.token,
-    expiresAt: refresh.expiresAt,
-    account: signedInAccount(account),
-  });
+  return ok(session);
 });

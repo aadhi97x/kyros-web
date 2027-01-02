@@ -112,7 +112,9 @@ export const otpChallengeSchema = z.object({
 export const signupResponseSchema = z.object({
   accountId: id,
   requiresClaim: z.boolean(),
-  otp: otpChallengeSchema,
+  /** Null while phone numbers are not checked by code; `session` is set then. */
+  otp: otpChallengeSchema.nullable(),
+  session: authSessionSchema.nullable(),
   message: z.string().optional(),
 });
 
@@ -141,7 +143,21 @@ export const accountSummarySchema = z.object({
   role: accountRoleSchema,
   roles: z.array(accountRoleSchema),
   type: accountTypeSchema,
+  walletBalancePaise: paise,
+  unreadNotifications: z.number().int(),
+  notificationPrefs: z.object({
+    sessions: z.boolean(),
+    payments: z.boolean(),
+    attendance: z.boolean(),
+    reports: z.boolean(),
+  }),
+  /** The club whose join link this person opened, until they join it. */
+  invitation: z
+    .object({ club: named, batchId: id.nullable(), packageId: id.nullable() })
+    .nullable(),
 });
+
+export const uploadedFileSchema = z.object({ file: z.string(), url: z.string() });
 
 // ---------------------------------------------------------------------------
 // Players & consent
@@ -186,6 +202,61 @@ export const playerCreatedSchema = z.object({
   requiresConsent: z.boolean(),
 });
 
+export const playerDetailSchema = z.object({
+  id,
+  fullName: z.string(),
+  dateOfBirth: isoDate,
+  ageYears: z.number().int(),
+  gender: z.string(),
+  photoUrl: z.string().nullable(),
+  positions: z.array(z.string()),
+  preferredFoot: z.string().nullable(),
+  heightCm: z.number().int().nullable(),
+  weightKg: z.number().int().nullable(),
+  medicalNotes: z.string().nullable(),
+  emergencyName: z.string().nullable(),
+  emergencyPhone: z.string().nullable(),
+  emergencyRelation: z.string().nullable(),
+  isMinor: z.boolean(),
+  status: z.enum(['ACTIVE', 'ARCHIVED']),
+});
+
+const reportSchema = z.object({
+  id,
+  period: z.enum(['SESSION', 'MONTHLY', 'QUARTERLY', 'ANNUAL']),
+  skillRatings: z.record(z.string(), z.number()),
+  notes: z.string().nullable(),
+  publishedAt: isoDate.nullable(),
+  createdAt: isoDate,
+});
+
+const attendanceRowSchema = z.object({
+  sessionId: id,
+  startsAt: isoDate,
+  batchName: z.string(),
+  status: attendanceMarkSchema,
+});
+
+export const playerProgressSchema = z.object({
+  attendance: z.object({
+    attended: z.number().int(),
+    missed: z.number().int(),
+    excused: z.number().int(),
+    percent: z.number().int().nullable(),
+    recent: z.array(attendanceRowSchema),
+  }),
+  reports: z.array(reportSchema.extend({ coachName: z.string(), clubName: z.string() })),
+});
+
+/** A code the parent shows at the club together with their ID. */
+export const idCheckSchema = z.object({
+  requestId: id,
+  code: z.string(),
+  clubName: z.string(),
+  expiresAt: isoDate,
+});
+export const idCheckPeopleSchema = z.object({ parentName: z.string(), playerName: z.string() });
+
 export const consentPurposeSchema = z.object({
   scope: z.string(),
   label: z.string(),
@@ -207,6 +278,7 @@ export const consentScreenDataSchema = z.object({
   noticeVersion: z.string(),
   purposes: z.array(consentPurposeSchema),
   verificationMethod: verificationMethodSchema,
+  waitingCheck: idCheckSchema.nullable(),
 });
 
 export const consentGrantedSchema = z.object({
@@ -379,6 +451,24 @@ export const myClubSchema = named.extend({
   access: z.enum(['OWNER', 'COACH']),
 });
 
+export const clubReviewsSchema = z.object({
+  canReview: z.boolean(),
+  reviews: z.array(
+    z.object({
+      id,
+      rating: z.number().int(),
+      comment: z.string().nullable(),
+      authorName: z.string(),
+      mine: z.boolean(),
+      createdAt: isoDate,
+    }),
+  ),
+});
+export const reviewSavedSchema = z.object({
+  rating: z.number().int(),
+  comment: z.string().nullable(),
+});
+
 // ---------------------------------------------------------------------------
 // Enrollment
 // ---------------------------------------------------------------------------
@@ -419,6 +509,7 @@ export const enrollmentActionSchema = z.enum([
   'SKIP_TRIAL',
   'PAY_FULL',
   'PAY_INSTALMENT',
+  'REQUEST_PLACEMENT',
   'CONTACT_CLUB',
   'BROWSE_OTHER_BATCHES',
   'NONE',
@@ -431,7 +522,33 @@ export const enrollmentDecisionSchema = z.object({
   availableActions: z.array(enrollmentActionSchema),
   terminal: z.boolean(),
   remainingSteps: z.array(enrollmentStepSchema),
+  /** What is chosen so far, by the family or by the club. */
+  batchId: id.nullable(),
+  packageId: id.nullable(),
+  membershipId: id.nullable(),
+  demo: z
+    .object({
+      id,
+      status: z.string(),
+      scheduledAt: isoDate,
+      coachFeedback: z.string().nullable(),
+      skillRatings: z.record(z.string(), z.number()).nullable(),
+      recommendedBatchId: id.nullable(),
+      recommendedPackageId: id.nullable(),
+      feePaise: paise,
+      feeStatus: z.enum(['NONE', 'OWED', 'PENDING', 'SUCCEEDED']),
+      coachName: z.string().nullable(),
+    })
+    .nullable(),
 });
+
+export const trialSessionSchema = z.object({
+  id,
+  startsAt: isoDate,
+  endsAt: isoDate,
+  centre: named,
+});
+export const trialBookedSchema = z.object({ trialId: id, startsAt: isoDate });
 
 export const enrollmentCreatedSchema = z.object({
   membershipId: id,
@@ -465,26 +582,46 @@ export const membershipSchema = z.object({
   status: membershipStatusSchema,
   startDate: isoDate.nullable(),
   endDate: isoDate.nullable(),
+  currentPeriodEnd: isoDate.nullable(),
+  /** Set once it has been cancelled and is running out its notice. */
+  endsOn: isoDate.nullable(),
   totalPaise: paise,
   paidPaise: paise,
   outstandingPaise: paise,
   isPartPayment: z.boolean(),
   creditsRemaining: z.number().int().nullable(),
-  package: z.object({ id, tierName: z.string(), pricePaise: paise, billingType: z.string() }),
+  package: z.object({
+    id,
+    tierName: z.string(),
+    pricePaise: paise,
+    billingType: z.string(),
+    creditSessions: z.number().int().nullable(),
+  }),
   batch: named.extend({ mode: trainingModeSchema, centre: named.extend({ city: z.string() }) }),
   club: named.extend({ logoUrl: z.string().nullable() }),
   instalments: z.array(
     z.object({
       id,
       sequence: z.number().int(),
+      kind: z.enum(['INSTALMENT', 'RENEWAL', 'UPGRADE', 'CREDITS']),
+      label: z.string(),
       amountPaise: paise,
+      creditPaise: paise,
       dueDate: isoDate,
       paidAt: isoDate.nullable(),
       overdue: z.boolean(),
+      /** The family says it is paid and the club has not confirmed it yet. */
+      beingChecked: z.boolean(),
     }),
   ),
   pauseHistory: z.array(
-    z.object({ id, startDate: isoDate, endDate: isoDate, reason: z.string() }),
+    z.object({
+      id,
+      startDate: isoDate,
+      endDate: isoDate,
+      reason: z.string(),
+      resumedAt: isoDate.nullable(),
+    }),
   ),
   policies: membershipPoliciesSchema,
 });
@@ -501,6 +638,214 @@ export const membershipsResponseSchema = z.object({
   ),
 });
 
+export const cancelResultSchema = z.object({
+  effectiveDate: isoDate,
+  refundPaise: paise,
+  creditPaise: paise,
+  summary: z.string(),
+});
+
+export const pauseResultSchema = z.object({
+  pauseDays: z.number().int(),
+  creditPaise: paise,
+  extendedByDays: z.number().int(),
+  summary: z.string(),
+});
+
+export const packageChoiceSchema = z.object({
+  packageId: id,
+  tierName: z.string(),
+  description: z.string().nullable(),
+  pricePaise: paise,
+  billingType: z.string(),
+  inclusions: z.array(z.string()),
+  movesToBatch: named.nullable(),
+  hasSpace: z.boolean(),
+  amountDuePaise: paise,
+  creditDuePaise: paise,
+  summary: z.string(),
+});
+
+export const packageChangedSchema = z.object({
+  applied: z.boolean(),
+  instalmentId: id.nullable(),
+  amountDuePaise: paise,
+  summary: z.string(),
+});
+
+export const creditsChargeSchema = z.object({
+  instalmentId: id,
+  amountDuePaise: paise,
+  credits: z.number().int(),
+});
+
+// ---------------------------------------------------------------------------
+// The family's schedule
+// ---------------------------------------------------------------------------
+
+export const scheduleEntrySchema = z.object({
+  sessionId: id,
+  startsAt: isoDate,
+  endsAt: isoDate,
+  cancelled: z.boolean(),
+  cancelReason: z.string().nullable(),
+  topic: z.string().nullable(),
+  batch: named,
+  club: named,
+  centre: named.extend({ address: z.string(), latitude: z.number(), longitude: z.number() }),
+  coachName: z.string().nullable(),
+  player: z.object({ id, fullName: z.string() }),
+  membershipId: id.nullable(),
+  attendance: z.enum(['GOING', 'AWAY', 'BOOKED', 'CAN_BOOK', 'FULL', 'NO_CREDITS', 'TRIAL']),
+});
+
+export const seatBookedSchema = z.object({ creditsRemaining: z.number().int() });
+export const seatReleasedSchema = z.object({ creditReturned: z.boolean() });
+
+// ---------------------------------------------------------------------------
+// Money
+// ---------------------------------------------------------------------------
+
+export const payMethodSchema = z.enum(['ONLINE', 'UPI', 'CASH', 'BANK_TRANSFER']);
+
+export const paymentOptionsSchema = z.object({
+  label: z.string(),
+  payeeName: z.string(),
+  amountPaise: paise,
+  online: z.boolean(),
+  /** `link` opens any UPI app with everything filled in. */
+  upi: z.object({ id: z.string(), name: z.string(), link: z.string() }).nullable(),
+  cash: z.boolean(),
+  waiting: z
+    .object({
+      method: z.string().nullable(),
+      reference: z.string().nullable(),
+      claimedAt: isoDate.nullable(),
+    })
+    .nullable(),
+  refusedReason: z.string().nullable(),
+});
+
+export const paymentStartedSchema = z.object({
+  paymentId: id,
+  status: z.string(),
+  amountPaise: paise,
+  /** The page to open for paying online. */
+  checkoutUrl: z.string().nullable(),
+});
+
+export const paymentsResponseSchema = z.object({
+  walletBalancePaise: paise,
+  payments: z.array(
+    z.object({
+      id,
+      type: z.string(),
+      status: z.string(),
+      method: z.string().nullable(),
+      reference: z.string().nullable(),
+      amountPaise: paise,
+      paidAt: isoDate.nullable(),
+      createdAt: isoDate,
+      failureReason: z.string().nullable(),
+      payeeName: z.string(),
+      playerName: z.string().nullable(),
+      receiptUrl: z.string().nullable(),
+    }),
+  ),
+  walletEntries: z.array(
+    z.object({
+      id,
+      amountPaise: paise,
+      description: z.string(),
+      balanceAfterPaise: paise,
+      createdAt: isoDate,
+    }),
+  ),
+});
+
+// ---------------------------------------------------------------------------
+// Turfs
+// ---------------------------------------------------------------------------
+
+export const venueCardSchema = named.extend({
+  city: z.string(),
+  address: z.string(),
+  photoUrl: z.string().nullable(),
+  surface: z.string(),
+  sizeLabel: z.string().nullable(),
+  hourlyRatePaise: paise,
+  amenities: z.array(z.string()),
+  rating: z.number(),
+  ratingCount: z.number().int(),
+  distanceKm: z.number().nullable(),
+});
+
+export const venueDetailSchema = venueCardSchema.extend({
+  description: z.string().nullable(),
+  latitude: z.number(),
+  longitude: z.number(),
+  photos: z.array(z.string()),
+  slotMinutes: z.number().int(),
+  cancellationHours: z.number().int(),
+  autoConfirm: z.boolean(),
+  bookingWindowDays: z.number().int(),
+  day: z.string(),
+  slots: z.array(z.object({ startsAt: isoDate, endsAt: isoDate, free: z.boolean() })),
+  reviews: z.array(
+    z.object({
+      id,
+      rating: z.number().int(),
+      comment: z.string().nullable(),
+      authorName: z.string(),
+      createdAt: isoDate,
+    }),
+  ),
+});
+
+export const bookingHeldSchema = z.object({
+  id,
+  amountPaise: paise,
+  holdExpiresAt: isoDate.nullable(),
+});
+
+export const bookingSchema = z.object({
+  id,
+  startsAt: isoDate,
+  endsAt: isoDate,
+  status: z.enum(['HELD', 'CONFIRMED', 'COMPLETED', 'CANCELLED', 'EXPIRED']),
+  amountPaise: paise,
+  holdExpiresAt: isoDate.nullable(),
+  cancellationReason: z.string().nullable(),
+  paid: z.boolean(),
+  payment: z.enum(['PAID', 'AT_GROUND', 'BEING_CHECKED', 'OWED']),
+  venue: named.extend({
+    address: z.string(),
+    city: z.string(),
+    latitude: z.number(),
+    longitude: z.number(),
+  }),
+  freeCancelUntil: isoDate,
+  canCancel: z.boolean(),
+});
+
+export const bookingCancelledSchema = z.object({ refundPaise: paise });
+
+// ---------------------------------------------------------------------------
+// Notifications
+// ---------------------------------------------------------------------------
+
+export const notificationSchema = z.object({
+  id,
+  type: z.string(),
+  title: z.string(),
+  body: z.string(),
+  /** Ids to open the right screen with, such as `clubId` or `membershipId`. */
+  data: z.record(z.string(), z.string()),
+  player: z.object({ id, fullName: z.string() }).nullable(),
+  readAt: isoDate.nullable(),
+  createdAt: isoDate,
+});
+
 // ---------------------------------------------------------------------------
 // Coach
 // ---------------------------------------------------------------------------
@@ -511,7 +856,10 @@ export const rosterEntrySchema = z.object({
   photoUrl: z.string().nullable(),
   positions: z.array(z.string()),
   medicalNotes: z.string().nullable(),
-  membershipStatus: membershipStatusSchema,
+  kind: z.enum(['MEMBER', 'TRIAL']),
+  paused: z.boolean(),
+  /** False for somebody away, or who has not booked this session. */
+  expected: z.boolean(),
   currentMark: attendanceMarkSchema.nullable(),
 });
 
@@ -520,7 +868,10 @@ export const coachSessionSchema = z.object({
   startsAt: isoDate,
   endsAt: isoDate,
   status: z.string(),
+  cancelReason: z.string().nullable(),
   syllabusModule: z.string().nullable(),
+  /** The batch's topics to choose from. */
+  syllabus: z.array(z.string()),
   notes: z.string().nullable(),
   batch: named.extend({ mode: trainingModeSchema }),
   club: named,
@@ -530,6 +881,8 @@ export const coachSessionSchema = z.object({
     longitude: z.number(),
     geofenceRadiusM: z.number(),
   }),
+  coach: named.nullable(),
+  checkedInAt: isoDate.nullable(),
   attendanceComplete: z.boolean(),
   roster: z.array(rosterEntrySchema),
 });
@@ -548,6 +901,81 @@ export const attendanceSyncResultSchema = z.object({
   rejected: z.array(z.object({ clientMutationId: z.string(), reason: z.string() })),
   /** Exactly the queue items the device may drop. */
   acknowledgedMutationIds: z.array(z.string()),
+});
+
+export const coachBatchSchema = named.extend({
+  mode: trainingModeSchema,
+  club: named,
+  centre: named,
+  capacity: z.number().int(),
+  schedule: z.array(scheduleSlotSchema),
+  syllabus: z.array(z.object({ title: z.string(), detail: z.string() })),
+  packages: z.array(z.object({ id, tierName: z.string() })),
+  players: z.array(
+    z.object({
+      id,
+      fullName: z.string(),
+      ageYears: z.number().int(),
+      photoUrl: z.string().nullable(),
+      paused: z.boolean(),
+    }),
+  ),
+});
+
+export const staffPlayerSchema = z.object({
+  id,
+  fullName: z.string(),
+  dateOfBirth: isoDate,
+  ageYears: z.number().int(),
+  isMinor: z.boolean(),
+  positions: z.array(z.string()),
+  preferredFoot: z.string().nullable(),
+  heightCm: z.number().int().nullable(),
+  weightKg: z.number().int().nullable(),
+  photoUrl: z.string().nullable(),
+  medicalNotes: z.string().nullable(),
+  emergencyName: z.string().nullable(),
+  emergencyPhone: z.string().nullable(),
+  emergencyRelation: z.string().nullable(),
+  /** False when the parent has not agreed to share medical notes. */
+  medicalShared: z.boolean(),
+  /** False when the parent has not agreed to ratings and reports. */
+  mayAssess: z.boolean(),
+  parentName: z.string(),
+  parentPhone: z.string(),
+  batches: z.array(named.extend({ status: z.string() })),
+  attendances: z.array(attendanceRowSchema),
+  reports: z.array(reportSchema.extend({ coachName: z.string() })),
+});
+
+export const staffDemoSchema = z.object({
+  id,
+  status: z.string(),
+  scheduledAt: isoDate,
+  club: named,
+  centreName: z.string().nullable(),
+  intendedBatchName: z.string().nullable(),
+  player: z.object({
+    id,
+    fullName: z.string(),
+    dateOfBirth: isoDate,
+    positions: z.array(z.string()),
+    medicalNotes: z.string().nullable(),
+  }),
+  parentName: z.string(),
+  parentPhone: z.string(),
+  feePaise: paise,
+  feePaid: z.boolean(),
+  feedback: z.string().nullable(),
+  feedbackRecorded: z.boolean(),
+  recommendedBatchId: id.nullable(),
+  recommendedPackageId: id.nullable(),
+});
+
+export const demoFeedbackSavedSchema = z.object({
+  id,
+  status: z.string(),
+  feedbackRecordedAt: isoDate,
 });
 
 // ---------------------------------------------------------------------------
@@ -569,7 +997,12 @@ export const demoSlotsResponseSchema = z.object({
   ),
 });
 
-export const demoBookedSchema = z.object({ id, status: z.string(), scheduledAt: isoDate });
+export const demoBookedSchema = z.object({
+  id,
+  status: z.string(),
+  scheduledAt: isoDate,
+  feePaise: paise,
+});
 
 export const chatThreadSchema = z.object({
   id,
@@ -607,6 +1040,21 @@ export const endpoints = {
   'DELETE /api/v1/auth/refresh': null,
   'GET /api/v1/accounts/me': accountSummarySchema,
   'PATCH /api/v1/accounts/me': accountSummarySchema,
+  'DELETE /api/v1/accounts/me': null,
+  'POST /api/v1/auth/password': null,
+  'POST /api/v1/files': uploadedFileSchema,
+  'GET /api/v1/notifications': z.array(notificationSchema),
+  'PATCH /api/v1/notifications': null,
+  'GET /api/v1/players/:playerId': playerDetailSchema,
+  'PATCH /api/v1/players/:playerId': playerDetailSchema,
+  'DELETE /api/v1/players/:playerId': null,
+  'GET /api/v1/players/:playerId/progress': playerProgressSchema,
+  'POST /api/v1/players/:playerId/consent/id-check': idCheckSchema,
+  'DELETE /api/v1/players/:playerId/consent': z.object({
+    withdrawnEntirely: z.boolean(),
+    cancelledMembershipIds: z.array(id),
+    message: z.string(),
+  }),
   'GET /api/v1/players': z.array(playerProfileSchema),
   'POST /api/v1/players': playerCreatedSchema,
   'GET /api/v1/players/:playerId/consent': consentScreenDataSchema,
@@ -616,18 +1064,59 @@ export const endpoints = {
   'GET /api/v1/catalog': z.array(catalogCardSchema),
   'GET /api/v1/clubs': z.array(myClubSchema),
   'GET /api/v1/clubs/:clubId': clubDetailSchema,
+  'GET /api/v1/clubs/:clubId/reviews': clubReviewsSchema,
+  'PUT /api/v1/clubs/:clubId/reviews': reviewSavedSchema,
+  'PATCH /api/v1/demos/:demoId': null,
+  'DELETE /api/v1/demos/:demoId': null,
   'GET /api/v1/demos': demoSlotsResponseSchema,
   'POST /api/v1/demos': demoBookedSchema,
   'GET /api/v1/enrollment': enrollmentDecisionSchema,
   'POST /api/v1/enrollment': enrollmentCreatedSchema,
   'POST /api/v1/enrollment/waitlist': waitlistJoinedSchema,
+  'DELETE /api/v1/enrollment/waitlist': null,
+  'GET /api/v1/enrollment/trial': z.array(trialSessionSchema),
+  'POST /api/v1/enrollment/trial': trialBookedSchema,
+  'POST /api/v1/enrollment/placement': null,
   'GET /api/v1/memberships': membershipsResponseSchema,
+  'POST /api/v1/memberships/:membershipId/cancel': cancelResultSchema,
+  'POST /api/v1/memberships/:membershipId/pause': pauseResultSchema,
+  'DELETE /api/v1/memberships/:membershipId/pause': z.object({ status: membershipStatusSchema }),
+  'GET /api/v1/memberships/:membershipId/package': z.array(packageChoiceSchema),
+  'POST /api/v1/memberships/:membershipId/package': packageChangedSchema,
+  'POST /api/v1/memberships/:membershipId/charges': creditsChargeSchema,
+  'DELETE /api/v1/memberships/:membershipId/charges': null,
+  'GET /api/v1/schedule': z.array(scheduleEntrySchema),
+  'POST /api/v1/sessions/:sessionId/booking': seatBookedSchema,
+  'DELETE /api/v1/sessions/:sessionId/booking': seatReleasedSchema,
+  'GET /api/v1/payments': paymentsResponseSchema,
+  'POST /api/v1/payments': paymentStartedSchema,
+  'GET /api/v1/payments/options': paymentOptionsSchema,
+  'GET /api/v1/venues': z.array(venueCardSchema),
+  'GET /api/v1/venues/:venueId': venueDetailSchema,
+  'PUT /api/v1/venues/:venueId/reviews': reviewSavedSchema,
+  'GET /api/v1/bookings': z.array(bookingSchema),
+  'POST /api/v1/bookings': bookingHeldSchema,
+  'DELETE /api/v1/bookings/:bookingId': bookingCancelledSchema,
+  'GET /api/v1/sessions': z.array(coachSessionSchema),
+  'PATCH /api/v1/sessions/:sessionId': null,
+  'DELETE /api/v1/sessions/:sessionId': null,
+  'GET /api/v1/coach/batches': z.array(coachBatchSchema),
+  'GET /api/v1/coach/demos': z.array(staffDemoSchema),
+  'POST /api/v1/demos/:demoId/feedback': demoFeedbackSavedSchema,
+  'GET /api/v1/clubs/:clubId/players/:playerId': staffPlayerSchema,
+  'POST /api/v1/players/:playerId/assessments': reportSchema,
+  'POST /api/v1/assessments/:assessmentId/publish': null,
+  'GET /api/v1/clubs/:clubId/id-check': idCheckPeopleSchema,
+  'POST /api/v1/clubs/:clubId/id-check': idCheckPeopleSchema,
   'GET /api/v1/sessions/today': z.array(coachSessionSchema),
   'POST /api/v1/sessions/:sessionId/attendance': attendanceSyncResultSchema,
   'POST /api/v1/coach/check-in': checkInResultSchema,
   'GET /api/v1/chat/threads': z.array(chatThreadSchema),
   'GET /api/v1/chat/threads/:threadId/messages': z.array(chatMessageSchema),
   'POST /api/v1/chat/threads/:threadId/messages': chatMessageSchema,
+  'POST /api/v1/chat/threads': z.object({ threadId: id }),
+  'PATCH /api/v1/chat/threads/:threadId': null,
+  'DELETE /api/v1/chat/messages/:messageId': null,
 } as const;
 
 export type EndpointKey = keyof typeof endpoints;
@@ -674,3 +1163,21 @@ export type AttendanceSyncResult = z.infer<typeof attendanceSyncResultSchema>;
 export type DemoSlotsResponse = z.infer<typeof demoSlotsResponseSchema>;
 export type ChatThread = z.infer<typeof chatThreadSchema>;
 export type ChatMessage = z.infer<typeof chatMessageSchema>;
+export type PlayerDetail = z.infer<typeof playerDetailSchema>;
+export type PlayerProgress = z.infer<typeof playerProgressSchema>;
+export type IdCheck = z.infer<typeof idCheckSchema>;
+export type ClubReviews = z.infer<typeof clubReviewsSchema>;
+export type PackageChoice = z.infer<typeof packageChoiceSchema>;
+export type ScheduleEntry = z.infer<typeof scheduleEntrySchema>;
+export type PayMethod = z.infer<typeof payMethodSchema>;
+export type PaymentOptions = z.infer<typeof paymentOptionsSchema>;
+export type PaymentStarted = z.infer<typeof paymentStartedSchema>;
+export type PaymentsResponse = z.infer<typeof paymentsResponseSchema>;
+export type VenueCard = z.infer<typeof venueCardSchema>;
+export type VenueDetail = z.infer<typeof venueDetailSchema>;
+export type Booking = z.infer<typeof bookingSchema>;
+export type AppNotification = z.infer<typeof notificationSchema>;
+export type CoachBatch = z.infer<typeof coachBatchSchema>;
+export type StaffPlayer = z.infer<typeof staffPlayerSchema>;
+export type StaffDemo = z.infer<typeof staffDemoSchema>;
+export type TrialSession = z.infer<typeof trialSessionSchema>;

@@ -2,10 +2,9 @@ import { z } from 'zod';
 import { created, ok } from '@/lib/api/response';
 import { authedRoute, parseBody, parseQuery } from '@/lib/api/handler';
 import { assertOwnsPlayerProfile } from '@/lib/auth/rbac';
-import { createEnrollment, currentStep } from '@/domain/enrollment/service';
-import { projectRemainingSteps } from '@/domain/enrollment/state-machine';
-import { buildEnrollmentContext } from '@/domain/enrollment/service';
 import { auditContextFrom } from '@/lib/audit';
+import { createEnrollment, enrollmentState } from '@/domain/enrollment/service';
+import { projectRemainingSteps } from '@/domain/enrollment/state-machine';
 
 const querySchema = z.object({
   playerProfileId: z.string().min(1),
@@ -15,24 +14,20 @@ const querySchema = z.object({
 });
 
 /**
- * GET /api/v1/enrollment?playerProfileId=&clubId=&batchId=&packageId=
+ * GET /api/v1/enrollment: the step a player is at.
  *
- * Spec 2.7: the member app renders whatever step comes back. It must NOT infer
- * the next screen itself — that is what makes the flow config-driven rather
- * than a hardcoded wizard.
+ * The app shows whatever step comes back and never works out the next one
+ * itself, because each club joins players in its own way.
  */
 export const GET = authedRoute(async ({ request, actor }) => {
   const query = parseQuery(request, querySchema);
   await assertOwnsPlayerProfile(actor, query.playerProfileId);
-
-  const context = await buildEnrollmentContext(query);
-  const decision = await currentStep(query);
-
+  const { config, decision, ...chosen } = await enrollmentState(query);
   return ok({
     ...decision,
-    // Spec 2.6: the "what happens next" timeline, derived from this club's
-    // config so it never promises a step the club has switched off.
-    remainingSteps: projectRemainingSteps(context.config, decision.step),
+    ...chosen,
+    // What comes next, leaving out steps this club has switched off.
+    remainingSteps: projectRemainingSteps(config, decision.step),
   });
 });
 
@@ -46,23 +41,15 @@ const createSchema = z.object({
   usePartPayment: z.boolean().default(false),
 });
 
-/**
- * POST /api/v1/enrollment
- *
- * Creates the membership and its payment schedule. The state machine's action
- * guard runs server-side first, so a client that skips a gate is rejected.
- */
+/** POST /api/v1/enrollment: creates the membership and what is to be paid. */
 export const POST = authedRoute(async ({ request, actor }) => {
   const body = await parseBody(request, createSchema);
-  const context = auditContextFrom(request);
-
   await assertOwnsPlayerProfile(actor, body.playerProfileId);
-
-  const result = await createEnrollment({
-    ...body,
-    accountId: actor.accountId,
-    context,
-  });
-
-  return created(result);
+  return created(
+    await createEnrollment({
+      ...body,
+      accountId: actor.accountId,
+      context: auditContextFrom(request),
+    }),
+  );
 });
