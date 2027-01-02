@@ -18,7 +18,7 @@ Spec section 11 asks the developer to flag these rather than assume. Here is whe
 
 **Still open.**
 
-**What the code does now:** `Booking.bookedByAccountId` points at an `Account` and `bookedForClubId` is nullable, so a booking placed by an individual and one placed on behalf of a club are both representable. Nothing enforces either policy yet, because the booking endpoints are Build 2.
+**What the code does now:** everybody with an account can book a turf, and a club owner can book in the name of the club. Nothing is limited to clubs.
 
 **Cost to answer later:** low, and the model does not need to change either way. If the answer is "clubs only", it becomes a guard in the booking route plus a filter on the venue catalog.
 
@@ -112,3 +112,9 @@ These were not in section 11, but they were judgement calls worth recording.
 **Attendance conflicts resolve by device time, not arrival time.** Two coaches marking the same player should resolve by when each actually tapped, not by whose connection recovered first.
 
 **Rounding remainders in an instalment plan go to the last instalment.** The plan is then asserted to balance exactly, because a schedule that does not sum to its total is a support ticket every month.
+
+**A parent shows their ID before a child's demo, not at it.** The specification asks for verified consent before a child's data is processed, and a demo booking is the first time it is. Until DigiLocker is on, that means a visit or a stop at the club's desk before the demo can be booked. Letting a family book first and show the ID on arrival would be easier for them; it is a change in `bookDemo()` and needs a yes from whoever answers for the consent mechanism.
+
+**Attendance is what the coach tapped.** An earlier build turned "present" into "late" when the tap came some minutes after the start. Coaches often mark everybody at the end, so the time of the tap says nothing about who was late.
+
+**Without online payment, the club has the last word on money.** A family says that it paid; the fee counts as paid only when the club or the turf owner confirms it.

@@ -1,0 +1,22 @@
+# The Vercel command line reads this in place of .gitignore, because it has to
+# upload the two things git leaves out: public/app and public/kyros.apk.
+.env
+.env.*
+*.env
+*.pem
+*.key
+*.keystore
+*.jks
+node_modules
+.next
+.vercel
+.git
+coverage
+tests
+*.log
+*.tsbuildinfo
+backups
+dumps
+exports
+uploads
+tmp

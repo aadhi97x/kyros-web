@@ -1,6 +1,6 @@
 # Kyros — web & API
 
-Football club and academy platform for India. This repository holds the **REST API v1** (consumed by the [`kyros-app`](https://github.com/aadhi97x/kyros-app) mobile client) and the **web dashboards** for club owners, venue owners and platform admins.
+Football club and academy platform for India. This repository holds the public web site, the dashboards for clubs, turf owners and platform admins, and the **REST API v1** that the [`kyros-app`](https://github.com/aadhi97x/kyros-app) client uses.
 
 Currency is INR throughout, stored as integer **paise** — never floats.
 
@@ -42,9 +42,19 @@ npm run db:seed
 npm run dev
 ```
 
-The dashboard is at `http://localhost:3000/dashboard` (sign in as a club owner or the platform admin), the API at `/api/v1`.
+The site is at `http://localhost:3000`, the API at `/api/v1`. Seeded accounts share the password `kyros-dev-2026`:
 
-Seeded accounts all share the password `kyros-dev-2026` — the seed output lists them.
+| Phone | Who |
+|---|---|
+| 9800000001 | Owner of Bengaluru Strikers FC |
+| 9800000002 | Owner of Kochi Coastal Academy |
+| 9800000003, 9800000004 | Coaches |
+| 9800000010 | Parent of two |
+| 9800000011 | Adult player who pays per session |
+| 9800000020 | Turf owner |
+| 9800000099 | Platform admin |
+
+To have the app at `/app` on the same address, run `npm run build:web` in kyros-app. The home page offers the Android app from `public/kyros.apk`. Git ignores both.
 
 Check your setup with `npm run verify`. Its integration tests wipe and use `kyros_test`, never the database in `DATABASE_URL`.
 
@@ -90,11 +100,12 @@ src/
     db.ts, env.ts
   app/
     api/v1/**                REST route handlers
-    dashboard/               owner dashboard
+    (site)/                  home page, listings, sign-up, invitations, help
+    club/, turf/, admin/     the dashboards
 prisma/
   schema.prisma              every entity from spec section 6
   seed.ts                    two clubs with opposite configurations
-tests/                       148 tests over the pure domain modules
+tests/                       domain tests; tests/integration runs the real API
 ```
 
 ### The config engine
@@ -131,7 +142,7 @@ Gate order encodes the product's priorities: **consent → demo → placement �
 
 **`Batch.activeCount` counts *claimed* places, not active members.** It is incremented by an atomic conditional `UPDATE … WHERE activeCount < capacity` at enrollment creation and released by `releaseBatchPlace()` on cancellation, rejection or failed payment. A SELECT-then-check inside a transaction is *not* sufficient at READ COMMITTED — two concurrent checkouts would both read 19/20 and both proceed.
 
-**Payments are idempotent twice over:** a unique `idempotencyKey` on create, and a unique `gatewayPaymentId` on settle. Gateways retry webhooks; the second delivery must be a no-op. Until the Razorpay webhook arrives in milestone 8, nothing can settle a payment: the client-facing settle route refuses everyone.
+**Payments are idempotent twice over:** a unique `idempotencyKey` on create, and a unique `gatewayPaymentId` on settle. Gateways retry webhooks; the second delivery must be a no-op. Without Razorpay keys a family says how they paid, and only the club or the turf owner can confirm that the money arrived.
 
 **Attendance sync is replay-safe.** The device generates a `clientMutationId` per mark; the response's `acknowledgedMutationIds` tells it exactly which queue items to drop — including rejected ones, so a permanently-invalid mark cannot block the queue forever. Conflicts resolve by *device* time, not arrival time.
 
@@ -158,27 +169,31 @@ Gate order encodes the product's priorities: **consent → demo → placement �
 
 ---
 
-## Hosted demo copy
+## Hosting
 
-The demo copy runs on Vercel with a Supabase database, both in Mumbai. `vercel.json` sets the region; the rest is environment:
+The site runs on Vercel with a Supabase database, both in Mumbai. `vercel.json` sets the region and the daily run; the rest is environment:
 
 | Variable | Value |
 |---|---|
-| `APP_ENV` | `staging` |
+| `APP_ENV` | `staging` for the copy with sample data, `production` for real clubs |
 | `APP_URL` | the public address |
 | `DATABASE_URL` | Supabase transaction pooler (port 6543) with `?schema=kyros&pgbouncer=true&connection_limit=5` |
 | `DIRECT_DATABASE_URL` | Supabase session pooler (port 5432) with `?schema=kyros` |
-| `JWT_SECRET` | its own random value |
+| `JWT_SECRET`, `CRON_SECRET` | random values of their own |
 | `OTP_DEV_MODE` | `false` |
-| `CONSENT_VERIFIER` | `digilocker` |
+| `PHONE_VERIFICATION` | `later` until SMS is set up, then `required` |
+| `CONSENT_VERIFIER` | `manual` until DigiLocker is set up, then `digilocker` |
+| `SUPPORT_EMAIL`, `SUPPORT_PHONE` | how the public reaches you |
 
 The tables live in a schema called `kyros`, not `public`, because Supabase serves `public` over its own web API.
 
-To send real codes, set `SMS_PROVIDER=msg91`, `SMS_API_KEY` and `SMS_TEMPLATE_ID` (see `.env.example`).
+What each missing key means:
 
-Without SMS, Razorpay and DigiLocker keys, the copy refuses new sign-ups, payments and parent verification. The seeded accounts sign in with a password.
+- **SMS** (`SMS_PROVIDER=msg91`, `SMS_API_KEY`, `SMS_TEMPLATE_ID`): numbers are not checked, and somebody who forgets their password needs a link from the admin page.
+- **Razorpay** (three keys): families pay the club by UPI, cash or bank transfer, and the club confirms it.
+- **DigiLocker**: a parent shows their ID at the club, and staff type in the parent's code.
 
-Migrations are not part of the build. With both database URLs set in the shell, run `npm run db:deploy`, and for a fresh set of demo data `npm run db:seed` with `SEED_PASSWORD` set. Seeding deletes everything first.
+To publish, build the app into `public/` first (`npm run build:web` in kyros-app, and copy the APK to `public/kyros.apk`), then deploy from this folder with the Vercel command line. `.vercelignore` lets it upload both. Migrations are not part of the build: with both database URLs set in the shell, run `npm run db:deploy` first. `npm run db:seed` with `SEED_PASSWORD` set loads the sample data and **deletes everything else**.
 
 ## Security & privacy
 
@@ -187,17 +202,15 @@ Migrations are not part of the build. With both database URLs set in the shell, 
 - RBAC is enforced server-side in `src/lib/auth/rbac.ts`. Club staff can only read players who actually have a relationship with their club.
 - The deployment decides how a parent is verified. A client cannot choose, each check backs one consent record, and a DigiLocker account must belong to an adult.
 - Sign-up details are stored with the code that was sent, and apply only once that code is entered.
-- The dashboard uses an HTTP-only session cookie. Owners see their own clubs only.
+- The site uses an HTTP-only session cookie. Every form checks on the server whose club or turf it is, and `tests/integration/site.test.ts` tries each one as everybody else.
 - The audit log redacts passwords, OTPs, tokens, identity numbers and medical notes before writing.
 - Parent identity verification stores an **opaque hash**, never document contents.
 - No profiling or behavioural tracking of minors — `privacy.childProfilingEnabled` is a `z.literal(false)` and cannot be configured otherwise.
 
 ---
 
-## Build status against the specification
+## Not built
 
-**Build 1 — complete:** accounts and player profiles, DPDP consent, club setup and the config engine, catalog and filters, the demo → batch → enroll flow, packages and the dual fee model, part payments, coach-tap attendance with offline sync, membership lifecycle (pause / upgrade / cancel / waitlist), absentee follow-up, batch chat.
+Online phone notifications (they need a Firebase key; news shows inside the app), and the later-phase ideas in the specification: face recognition, RFID, matches and tournaments.
 
-**Build 2 — modelled, not yet wired:** the venue marketplace, booking soft-locks, syllabus tracking, performance reports, owner analytics. Every entity exists in `schema.prisma` so nothing blocks the work.
-
-**Open decisions** still needing answers are listed in [`DECISIONS.md`](./DECISIONS.md).
+Decisions that are still open are in [`DECISIONS.md`](./DECISIONS.md).
