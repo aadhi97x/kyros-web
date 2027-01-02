@@ -1,6 +1,7 @@
 import { prisma } from '@/lib/db';
 import { ok } from '@/lib/api/response';
 import { authedRoute } from '@/lib/api/handler';
+import { isStillInThread } from '@/lib/auth/rbac';
 import { parseClubConfigSafe } from '@/domain/config/engine';
 
 /**
@@ -36,7 +37,9 @@ export const GET = authedRoute(async ({ actor }) => {
 
   const threads = await Promise.all(
     participations
-      .filter((participation) => participation.thread.isActive)
+      .filter(
+        ({ thread, role }) => thread.isActive && isStillInThread(actor, role, thread.club.id),
+      )
       .filter((participation) => {
         const { config } = parseClubConfigSafe(participation.thread.club.config);
         if (!config.communication.chatEnabled) return false;

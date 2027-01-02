@@ -251,7 +251,7 @@ export interface AbsenteeRow {
  * with a one-tap message action." The threshold and window come from the club's
  * config, not from a constant here.
  */
-export async function absenteeFollowUpList(clubId: string): Promise<AbsenteeRow[]> {
+export async function absenteeFollowUpList(clubId: string, coachId?: string): Promise<AbsenteeRow[]> {
   const club = await prisma.club.findUnique({
     where: { id: clubId },
     select: { config: true },
@@ -269,7 +269,7 @@ export async function absenteeFollowUpList(clubId: string): Promise<AbsenteeRow[
     where: {
       status: 'ABSENT',
       markedAt: { gte: since },
-      session: { batch: { clubId } },
+      session: { batch: { clubId, coachId } },
     },
     _count: { _all: true },
     having: { playerProfileId: { _count: { gte: absenteeFollowUpAfterMisses } } },
@@ -281,7 +281,7 @@ export async function absenteeFollowUpList(clubId: string): Promise<AbsenteeRow[
   const missedByPlayer = new Map(absences.map((row) => [row.playerProfileId, row._count._all]));
 
   const memberships = await prisma.membership.findMany({
-    where: { playerProfileId: { in: playerIds }, status: 'ACTIVE', batch: { clubId } },
+    where: { playerProfileId: { in: playerIds }, status: 'ACTIVE', batch: { clubId, coachId } },
     select: {
       batchId: true,
       batch: { select: { name: true } },

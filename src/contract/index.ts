@@ -87,7 +87,9 @@ export const authAccountSchema = z.object({
   id,
   name: z.string(),
   phone: z.string(),
+  /** The main role. Use `roles` to decide what to show. */
   role: accountRoleSchema,
+  roles: z.array(accountRoleSchema),
   type: accountTypeSchema,
   needsAccountType: z.boolean(),
 });
@@ -135,7 +137,9 @@ export const accountSummarySchema = z.object({
   name: z.string(),
   email: z.string().nullable(),
   phone: z.string(),
+  /** The main role. Use `roles` to decide what to show. */
   role: accountRoleSchema,
+  roles: z.array(accountRoleSchema),
   type: accountTypeSchema,
 });
 

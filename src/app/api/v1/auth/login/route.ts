@@ -6,6 +6,7 @@ import { parseBody, route } from '@/lib/api/handler';
 import { checkPassword } from '@/lib/auth/credentials';
 import { assertCanSendCodes, issueOtp, normalisePhone } from '@/lib/auth/otp';
 import { issueRefreshToken, signAccessToken } from '@/lib/auth/jwt';
+import { signedInAccount } from '@/lib/auth/roles';
 import { audit, auditContextFrom } from '@/lib/audit';
 
 const bodySchema = z.object({
@@ -96,14 +97,6 @@ export const POST = route(async ({ request }) => {
     accessToken,
     refreshToken: refresh.token,
     expiresAt: refresh.expiresAt,
-    account: {
-      id: account.id,
-      name: account.name,
-      phone: account.phone,
-      role: account.role,
-      type: account.type,
-      // Only members are a parent or an adult player; coaches and owners are not asked.
-      needsAccountType: account.role === 'MEMBER' && account.type === 'UNSET',
-    },
+    account: signedInAccount(account),
   });
 });

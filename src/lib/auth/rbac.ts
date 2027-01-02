@@ -91,7 +91,7 @@ export async function assertCanManageSession(
 
 /** The web dashboard shows money and members, so coaches stay out of it. */
 export function canUseDashboard(actor: Actor): boolean {
-  return actor.isPlatformAdmin || actor.role === 'CLUB_OWNER' || actor.ownedClubIds.length > 0;
+  return actor.isPlatformAdmin || actor.roles.includes('CLUB_OWNER');
 }
 
 // ---------------------------------------------------------------------------
@@ -99,9 +99,9 @@ export function canUseDashboard(actor: Actor): boolean {
 // ---------------------------------------------------------------------------
 
 /**
- * A player profile belongs to exactly one account. Only that account holder
- * may read or write it — plus club staff, and only for players enrolled with
- * their club, and only for the fields the club needs.
+ * A player profile belongs to exactly one account, and only its holder may act
+ * for the player. That leaves out platform administrators on purpose: consent
+ * given by anyone but the parent is not consent.
  */
 export async function assertOwnsPlayerProfile(actor: Actor, playerProfileId: string): Promise<void> {
   const profile = await prisma.playerProfile.findUnique({
@@ -109,7 +109,7 @@ export async function assertOwnsPlayerProfile(actor: Actor, playerProfileId: str
     select: { accountId: true },
   });
   if (!profile) throw ApiError.notFound('Player profile');
-  if (profile.accountId !== actor.accountId && !actor.isPlatformAdmin) {
+  if (profile.accountId !== actor.accountId) {
     throw ApiError.forbidden('That player profile belongs to another account.');
   }
 }
@@ -188,9 +188,14 @@ export function assertPlatformAdmin(actor: Actor): void {
 export async function assertThreadParticipant(actor: Actor, threadId: string): Promise<void> {
   const participant = await prisma.chatParticipant.findUnique({
     where: { threadId_accountId: { threadId, accountId: actor.accountId } },
-    select: { id: true },
+    select: { role: true, thread: { select: { clubId: true } } },
   });
-  if (!participant && !actor.isPlatformAdmin) {
+  if (!participant || !isStillInThread(actor, participant.role, participant.thread.clubId)) {
     throw ApiError.forbidden('You are not in this conversation.');
   }
+}
+
+/** Staff who have left the club lose its conversations with it. */
+export function isStillInThread(actor: Actor, threadRole: string, clubId: string): boolean {
+  return threadRole === 'member' || clubAccessOf(actor, clubId) !== 'NONE';
 }

@@ -19,7 +19,7 @@ export const GET = authedRoute(async ({ actor }) => {
       createdAt: true,
     },
   });
-  return ok(account);
+  return ok({ ...account, roles: actor.roles });
 });
 
 const patchSchema = z.object({
@@ -39,5 +39,5 @@ export const PATCH = authedRoute(async ({ request, actor }) => {
     select: { id: true, name: true, email: true, phone: true, role: true, type: true },
   });
 
-  return ok(account);
+  return ok({ ...account, roles: actor.roles });
 });

@@ -88,10 +88,10 @@ export const POST = authedRoute(async ({ request, actor }) => {
       },
     });
 
-    // Owning a club promotes the account's role, so the same app binary can
-    // render the club dashboard (spec 1).
-    await tx.account.update({
-      where: { id: actor.accountId },
+    // The main role only; the others held are kept (see `rolesOf`). An
+    // administrator stays one.
+    await tx.account.updateMany({
+      where: { id: actor.accountId, role: { not: 'PLATFORM_ADMIN' } },
       data: { role: 'CLUB_OWNER' },
     });
 

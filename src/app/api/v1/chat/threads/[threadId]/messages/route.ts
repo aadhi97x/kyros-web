@@ -84,7 +84,13 @@ export const POST = authedRoute<Params>(async ({ request, params, actor }) => {
       where: { clientMutationId: body.clientMutationId },
       include: { senderAccount: { select: { id: true, name: true } } },
     });
-    if (duplicate) return created(duplicate);
+    if (duplicate) {
+      // The id comes from the client, so it may belong to someone else's message.
+      if (duplicate.senderAccountId !== actor.accountId || duplicate.threadId !== params.threadId) {
+        throw ApiError.conflict('That message id is already in use. Send a new one.');
+      }
+      return created(duplicate);
+    }
   }
 
   const message = await prisma.chatMessage.create({

@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { prisma } from '@/lib/db';
+import { ApiError } from '@/lib/api/errors';
 import { created, ok } from '@/lib/api/response';
 import { authedRoute, parseBody } from '@/lib/api/handler';
 import { createPaymentIntent } from '@/domain/money/payments';
@@ -18,6 +19,25 @@ const bodySchema = z.object({
   idempotencyKey: z.string().min(8).max(80).optional(),
 });
 
+/** What is being paid for must be the payer's own. */
+async function assertOwnsPaymentTarget(
+  accountId: string,
+  target: { membershipId?: string; instalmentId?: string; bookingId?: string },
+): Promise<void> {
+  const mine = { playerProfile: { accountId } };
+  const [membership, instalment, booking] = await Promise.all([
+    target.membershipId &&
+      prisma.membership.findFirst({ where: { id: target.membershipId, ...mine } }),
+    target.instalmentId &&
+      prisma.instalment.findFirst({ where: { id: target.instalmentId, membership: mine } }),
+    target.bookingId &&
+      prisma.booking.findFirst({ where: { id: target.bookingId, bookedByAccountId: accountId } }),
+  ]);
+  if (membership === null || instalment === null || booking === null) {
+    throw ApiError.forbidden('That belongs to another account.');
+  }
+}
+
 /**
  * POST /api/v1/payments
  *
@@ -28,6 +48,8 @@ const bodySchema = z.object({
 export const POST = authedRoute(async ({ request, actor }) => {
   const body = await parseBody(request, bodySchema);
   const context = auditContextFrom(request);
+
+  await assertOwnsPaymentTarget(actor.accountId, body);
 
   const intent = await createPaymentIntent({
     accountId: actor.accountId,

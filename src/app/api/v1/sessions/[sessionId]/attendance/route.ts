@@ -40,11 +40,11 @@ export const POST = authedRoute<Params>(async ({ request, params, actor }) => {
   const body = await parseBody(request, bodySchema);
   const context = auditContextFrom(request);
 
-  await assertCanManageSession(actor, params.sessionId);
+  const { clubId } = await assertCanManageSession(actor, params.sessionId);
 
   // Owners marking attendance still need a coach record to attribute it to —
   // spec 6 requires attendance to record who marked it.
-  const coachId = actor.coachIds[0];
+  const coachId = actor.coachIdByClub[clubId];
   if (!coachId) {
     throw ApiError.forbidden(
       'Attendance must be recorded against a coach profile. Add yourself as a coach to mark attendance.',

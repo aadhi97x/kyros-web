@@ -39,6 +39,16 @@ export const POST = authedRoute<Params>(async ({ request, params, actor }) => {
 
   assertClubStaff(actor, demo.clubId);
 
+  const { recommendedBatchId, recommendedPackageId } = body;
+  const [batch, pkg] = await Promise.all([
+    recommendedBatchId &&
+      prisma.batch.findFirst({ where: { id: recommendedBatchId, clubId: demo.clubId } }),
+    recommendedPackageId &&
+      prisma.package.findFirst({ where: { id: recommendedPackageId, clubId: demo.clubId } }),
+  ]);
+  if (batch === null) throw ApiError.badRequest('That batch is not one of this club’s.');
+  if (pkg === null) throw ApiError.badRequest('That package is not one of this club’s.');
+
   const updated = await prisma.demoBooking.update({
     where: { id: demo.id },
     data: {
@@ -47,7 +57,7 @@ export const POST = authedRoute<Params>(async ({ request, params, actor }) => {
       skillRatings: body.skillRatings,
       recommendedBatchId: body.recommendedBatchId,
       recommendedPackageId: body.recommendedPackageId,
-      coachId: actor.coachIds[0],
+      coachId: actor.coachIdByClub[demo.clubId],
       feedbackRecordedAt: new Date(),
     },
   });

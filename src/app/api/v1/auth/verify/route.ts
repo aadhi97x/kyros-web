@@ -6,6 +6,7 @@ import { parseBody, route } from '@/lib/api/handler';
 import { normalisePhone, verifyOtp } from '@/lib/auth/otp';
 import { issueRefreshToken, signAccessToken } from '@/lib/auth/jwt';
 import { enforceLimits } from '@/lib/rate-limit';
+import { signedInAccount } from '@/lib/auth/roles';
 import { audit, auditContextFrom } from '@/lib/audit';
 
 const bodySchema = z.object({
@@ -114,15 +115,6 @@ export const POST = route(async ({ request }) => {
     accessToken,
     refreshToken: refresh.token,
     expiresAt: refresh.expiresAt,
-    account: {
-      id: updated.id,
-      name: updated.name,
-      phone: updated.phone,
-      role: updated.role,
-      type: updated.type,
-      // The app routes to the profile-type chooser when this is still UNSET.
-      // Only members are a parent or an adult player; coaches and owners are not asked.
-      needsAccountType: updated.role === 'MEMBER' && updated.type === 'UNSET',
-    },
+    account: signedInAccount(updated),
   });
 });

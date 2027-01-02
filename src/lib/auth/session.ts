@@ -11,14 +11,18 @@ import type { NextRequest } from 'next/server';
 import { prisma } from '../db';
 import { ApiError } from '../api/errors';
 import { extractBearerToken, verifyAccessToken, type TokenRole } from './jwt';
+import { rolesOf } from './roles';
 
 export interface Actor {
   accountId: string;
-  role: TokenRole;
+  /** Every role held; one person can be a parent, a coach and an owner. */
+  roles: TokenRole[];
   name: string;
   phone: string;
   /** Coach record ids this account is attached to. */
   coachIds: string[];
+  /** The coach record to act as at each club. */
+  coachIdByClub: Record<string, string>;
   /** Clubs this account owns. */
   ownedClubIds: string[];
   /** Clubs this account coaches at. */
@@ -67,10 +71,13 @@ export async function loadActor(accountId: string): Promise<Actor> {
 
   return {
     accountId: account.id,
-    role: account.role,
+    roles: rolesOf({ ...account, coachProfiles: activeCoachRecords }),
     name: account.name,
     phone: account.phone,
     coachIds: activeCoachRecords.map((coach) => coach.id),
+    coachIdByClub: Object.fromEntries(
+      activeCoachRecords.map((coach) => [coach.clubId, coach.id]),
+    ),
     ownedClubIds: account.clubsOwned.map((club) => club.id),
     coachedClubIds: [...new Set(activeCoachRecords.map((coach) => coach.clubId))],
     venueIds: account.venuesOwned.map((venue) => venue.id),
