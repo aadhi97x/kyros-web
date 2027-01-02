@@ -174,6 +174,8 @@ The demo copy runs on Vercel with a Supabase database, both in Mumbai. `vercel.j
 
 The tables live in a schema called `kyros`, not `public`, because Supabase serves `public` over its own web API.
 
+To send real codes, set `SMS_PROVIDER=msg91`, `SMS_API_KEY` and `SMS_TEMPLATE_ID` (see `.env.example`).
+
 Without SMS, Razorpay and DigiLocker keys, the copy refuses new sign-ups, payments and parent verification. The seeded accounts sign in with a password.
 
 Migrations are not part of the build. With both database URLs set in the shell, run `npm run db:deploy`, and for a fresh set of demo data `npm run db:seed` with `SEED_PASSWORD` set. Seeding deletes everything first.

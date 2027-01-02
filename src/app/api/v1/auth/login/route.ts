@@ -24,24 +24,18 @@ export const POST = route(async ({ request }) => {
 
   if (body.useOtp) {
     assertCanSendCodes();
-    // Do not reveal whether the number is registered — issue nothing but
-    // respond identically either way.
-    const account = await prisma.account.findUnique({ where: { phone }, select: { id: true } });
-    if (account) {
-      const challenge = await issueOtp({
-        destination: phone,
-        channel: 'sms',
-        purpose: 'login',
-        accountId: account.id,
-      });
-      return ok({
-        otpSent: true,
-        challengeId: challenge.challengeId,
-        expiresAt: challenge.expiresAt,
-        devCode: challenge.devCode,
-      });
-    }
-    return ok({ otpSent: true });
+    // The answer is the same whether or not the number is registered; only a
+    // usable account is actually sent a code.
+    const account = await prisma.account.findFirst({
+      where: { phone, status: { in: ['ACTIVE', 'PENDING_VERIFICATION'] } },
+      select: { id: true },
+    });
+    const challenge = await issueOtp({
+      destination: phone,
+      purpose: 'login',
+      accountId: account?.id,
+    });
+    return ok({ otpSent: true, ...challenge });
   }
 
   if (!body.password) throw ApiError.badRequest('Enter your password.');
@@ -51,7 +45,6 @@ export const POST = route(async ({ request }) => {
   if (account.status === 'PENDING_VERIFICATION') {
     const challenge = await issueOtp({
       destination: phone,
-      channel: 'sms',
       purpose: 'signup',
       accountId: account.id,
       details: { name: account.name, email: account.email, passwordHash: account.passwordHash },

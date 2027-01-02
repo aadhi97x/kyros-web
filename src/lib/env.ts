@@ -15,6 +15,9 @@ const booleanish = z
     typeof value === 'boolean' ? value : ['1', 'true', 'yes', 'on'].includes(value.toLowerCase()),
   );
 
+/** `KEY=` in an env file means not set. */
+const optionalText = z.preprocess((value) => value || undefined, z.string().optional());
+
 const envSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   APP_ENV: z.string().default('development'),
@@ -32,6 +35,10 @@ const envSchema = z.object({
   OTP_MAX_ATTEMPTS: z.coerce.number().int().positive().default(5),
   OTP_RESEND_COOLDOWN_SECONDS: z.coerce.number().int().nonnegative().default(45),
   OTP_DEV_MODE: booleanish.default(true),
+
+  SMS_PROVIDER: z.preprocess((value) => value || undefined, z.enum(['msg91']).optional()),
+  SMS_API_KEY: optionalText,
+  SMS_TEMPLATE_ID: optionalText,
 
   RAZORPAY_KEY_ID: z.string().optional(),
   RAZORPAY_KEY_SECRET: z.string().optional(),
@@ -87,6 +94,10 @@ export function env(): Env {
   }
 
   const value = parsed.data;
+
+  if (value.SMS_PROVIDER && !(value.SMS_API_KEY && value.SMS_TEMPLATE_ID)) {
+    throw new Error('SMS_PROVIDER needs SMS_API_KEY and SMS_TEMPLATE_ID.');
+  }
 
   // Guards that only matter in production, where getting them wrong is a real
   // incident rather than an inconvenience.

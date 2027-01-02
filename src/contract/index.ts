@@ -120,7 +120,7 @@ export const loginNeedsVerificationSchema = otpChallengeSchema.extend({
 });
 
 /** Answer to `useOtp: true`. */
-export const loginOtpSentSchema = otpChallengeSchema.partial().extend({
+export const loginOtpSentSchema = otpChallengeSchema.extend({
   otpSent: z.literal(true),
 });
 
@@ -598,6 +598,7 @@ export const endpoints = {
   'POST /api/v1/auth/signup': signupResponseSchema,
   'POST /api/v1/auth/verify': authSessionSchema,
   'POST /api/v1/auth/login': loginResponseSchema,
+  'POST /api/v1/auth/resend': otpChallengeSchema,
   'POST /api/v1/auth/refresh': authTokensSchema,
   'DELETE /api/v1/auth/refresh': null,
   'PATCH /api/v1/accounts/me': accountSummarySchema,

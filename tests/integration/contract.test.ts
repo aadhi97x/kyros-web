@@ -12,6 +12,7 @@ import { hashPassword } from '@/lib/auth/password';
 import * as me from '@/app/api/v1/accounts/me/route';
 import * as login from '@/app/api/v1/auth/login/route';
 import * as refresh from '@/app/api/v1/auth/refresh/route';
+import * as resend from '@/app/api/v1/auth/resend/route';
 import * as signup from '@/app/api/v1/auth/signup/route';
 import * as verify from '@/app/api/v1/auth/verify/route';
 import * as catalog from '@/app/api/v1/catalog/route';
@@ -90,8 +91,12 @@ describe('API contract', () => {
     const registered = await check('POST /api/v1/auth/signup', signup.POST, {
       body: { name: 'New Parent', phone, password },
     });
+    await prisma.otpChallenge.updateMany({ data: { createdAt: new Date(Date.now() - 60_000) } });
+    const again = await check('POST /api/v1/auth/resend', resend.POST, {
+      body: { challengeId: registered.otp.challengeId },
+    });
     const session = await check('POST /api/v1/auth/verify', verify.POST, {
-      body: { phone, code: registered.otp.devCode, challengeId: registered.otp.challengeId, purpose: 'signup' },
+      body: { phone, code: again.devCode, challengeId: again.challengeId, purpose: 'signup' },
     });
     await check('PATCH /api/v1/accounts/me', me.PATCH, {
       token: session.accessToken,

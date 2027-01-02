@@ -47,6 +47,10 @@ export const POST = route(async ({ request }) => {
 
   if (!account) throw ApiError.notFound('Account');
 
+  if (account.status !== 'ACTIVE' && account.status !== 'PENDING_VERIFICATION') {
+    throw ApiError.forbidden('This account is not active. Contact support.');
+  }
+
   // Nobody had proved they hold this number, so nothing typed in before counts.
   const firstProof = account.status === 'PENDING_VERIFICATION';
   const claiming = body.purpose === 'claim' && account.claimedAt === null;

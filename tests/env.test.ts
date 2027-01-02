@@ -30,6 +30,11 @@ describe('hosted environments', () => {
     expect(() => boot({})).toThrow(/Razorpay/);
   });
 
+  it('wants the whole SMS set-up or none of it', () => {
+    expect(boot({ APP_ENV: 'staging', SMS_PROVIDER: '', SMS_API_KEY: '' }).SMS_PROVIDER).toBeUndefined();
+    expect(() => boot({ APP_ENV: 'staging', SMS_PROVIDER: 'msg91', SMS_API_KEY: 'k' })).toThrow(/SMS_TEMPLATE_ID/);
+  });
+
   it.each(['staging', 'production'])('never exposes codes or fakes consent on %s', (APP_ENV) => {
     expect(() => boot({ APP_ENV, OTP_DEV_MODE: 'true' })).toThrow(/OTP_DEV_MODE/);
     expect(() => boot({ APP_ENV, CONSENT_VERIFIER: 'mock' })).toThrow(/CONSENT_VERIFIER/);

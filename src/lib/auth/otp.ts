@@ -7,15 +7,19 @@
  * with dev mode on.
  */
 
+import { after } from 'next/server';
 import { createHash, randomInt, timingSafeEqual } from 'node:crypto';
 import { env } from '../env';
 import { prisma } from '../db';
 import { ApiError } from '../api/errors';
+import { sendCodeBySms, smsIsConfigured } from '../sms';
 
 export type OtpPurpose = 'signup' | 'login' | 'phone_change' | 'claim';
-export type OtpChannel = 'sms' | 'email';
 
 const CODE_LENGTH = 6;
+
+/** How long after a code was sent another may be asked for in its place. */
+const RESEND_WINDOW_MS = 60 * 60 * 1000;
 
 function generateCode(): string {
   // randomInt is CSPRNG-backed; Math.random is not, and an OTP is a credential.
@@ -32,7 +36,7 @@ function hashCode(code: string, destination: string): string {
 
 /** Sign-up details that take effect only once the code is entered. */
 export interface UnprovenDetails {
-  name: string;
+  name: string | null;
   email: string | null;
   passwordHash: string | null;
 }
@@ -46,22 +50,27 @@ export interface OtpIssueResult {
 
 /** Call before writing anything that only makes sense if a code can follow. */
 export function assertCanSendCodes(): void {
-  // TODO(milestone 3): allow this once an SMS provider is wired up.
-  if (!env().OTP_DEV_MODE) {
+  if (!env().OTP_DEV_MODE && !smsIsConfigured()) {
     throw ApiError.forbidden(
       'Kyros cannot send text messages yet, so new sign-ups and sign-in codes are switched off.',
     );
   }
 }
 
+/**
+ * Sends a code to a phone.
+ *
+ * Without an `accountId` nothing is sent, but the caller gets the same answer:
+ * that is how a sign-in code request avoids telling whether a number is
+ * registered.
+ */
 export async function issueOtp(params: {
   destination: string;
-  channel: OtpChannel;
   purpose: OtpPurpose;
   accountId?: string;
   details?: UnprovenDetails;
 }): Promise<OtpIssueResult> {
-  const { destination, channel, purpose, accountId, details } = params;
+  const { destination, purpose, accountId, details } = params;
   const config = env();
   assertCanSendCodes();
 
@@ -93,7 +102,7 @@ export async function issueOtp(params: {
     data: {
       accountId,
       destination,
-      channel,
+      channel: 'sms',
       codeHash: hashCode(code, destination),
       purpose,
       maxAttempts: config.OTP_MAX_ATTEMPTS,
@@ -102,24 +111,67 @@ export async function issueOtp(params: {
     },
   });
 
-  await deliverOtp(destination, channel, code);
+  if (accountId) {
+    if (purpose === 'login') {
+      // After the answer has gone out: waiting for the provider, or reporting
+      // its failure, would show that this number has an account.
+      after(() =>
+        deliverOtp(challenge.id, destination, code).catch((error) =>
+          console.error('[otp] could not send a sign-in code', error),
+        ),
+      );
+    } else {
+      try {
+        await deliverOtp(challenge.id, destination, code);
+      } catch (error) {
+        console.error('[otp] could not send a code', error);
+        throw ApiError.internal('We could not send the text message. Try again in a minute.');
+      }
+    }
+  }
 
   return {
     challengeId: challenge.id,
     expiresAt,
-    ...(config.OTP_DEV_MODE ? { devCode: code } : {}),
+    ...(config.OTP_DEV_MODE && accountId ? { devCode: code } : {}),
   };
 }
 
-async function deliverOtp(destination: string, channel: OtpChannel, code: string): Promise<void> {
+/** A new code in place of an earlier one, for the same purpose and details. */
+export async function resendOtp(challengeId: string): Promise<OtpIssueResult> {
+  const previous = await prisma.otpChallenge.findUnique({ where: { id: challengeId } });
+  if (!previous || previous.createdAt.getTime() < Date.now() - RESEND_WINDOW_MS) {
+    throw new ApiError('OTP_INVALID', 'That request is too old. Go back and start again.');
+  }
+
+  return issueOtp({
+    destination: previous.destination,
+    purpose: previous.purpose as OtpPurpose,
+    accountId: previous.accountId ?? undefined,
+    details: {
+      name: previous.name,
+      email: previous.email,
+      passwordHash: previous.passwordHash,
+    },
+  });
+}
+
+async function deliverOtp(challengeId: string, destination: string, code: string): Promise<void> {
   if (env().OTP_DEV_MODE) {
-    console.info(`[otp:dev] ${channel} → ${destination}: ${code}`);
+    console.info(`[otp:dev] sms → ${destination}: ${code}`);
     return;
   }
 
-  // Wire a real provider here (MSG91 is the usual choice for India — DLT
-  // template registration is mandatory for transactional SMS).
-  throw ApiError.internal('No SMS provider configured. Set SMS_PROVIDER and credentials.');
+  try {
+    await sendCodeBySms(destination, code);
+  } catch (error) {
+    // Nobody has this code, so it must not hold up asking for another.
+    await prisma.otpChallenge.update({
+      where: { id: challengeId },
+      data: { consumedAt: new Date() },
+    });
+    throw error;
+  }
 }
 
 export async function verifyOtp(params: {
@@ -151,7 +203,13 @@ export async function verifyOtp(params: {
     throw new ApiError('OTP_EXPIRED', 'That code has expired. Request a new one.');
   }
 
-  if (challenge.attempts >= challenge.maxAttempts) {
+  // Count the attempt before looking at the code, in one statement, so guesses
+  // sent side by side cannot all slip in under the limit.
+  const counted = await prisma.otpChallenge.updateMany({
+    where: { id: challenge.id, consumedAt: null, attempts: { lt: challenge.maxAttempts } },
+    data: { attempts: { increment: 1 } },
+  });
+  if (counted.count === 0) {
     throw new ApiError('OTP_ATTEMPTS_EXCEEDED', 'Too many incorrect attempts. Request a new code.');
   }
 
@@ -160,10 +218,6 @@ export async function verifyOtp(params: {
   const matches = expected.length === actual.length && timingSafeEqual(expected, actual);
 
   if (!matches) {
-    await prisma.otpChallenge.update({
-      where: { id: challenge.id },
-      data: { attempts: { increment: 1 } },
-    });
     const remaining = challenge.maxAttempts - challenge.attempts - 1;
     throw new ApiError(
       'OTP_INVALID',
@@ -173,10 +227,13 @@ export async function verifyOtp(params: {
     );
   }
 
-  await prisma.otpChallenge.update({
-    where: { id: challenge.id },
+  const used = await prisma.otpChallenge.updateMany({
+    where: { id: challenge.id, consumedAt: null },
     data: { consumedAt: new Date() },
   });
+  if (used.count === 0) {
+    throw new ApiError('OTP_INVALID', 'That code is no longer valid. Request a new one.');
+  }
 
   return challenge;
 }

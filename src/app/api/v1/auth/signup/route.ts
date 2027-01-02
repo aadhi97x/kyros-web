@@ -67,7 +67,6 @@ export const POST = route(async ({ request }) => {
     if (existing.origin === 'COACH_CREATED' && existing.claimedAt === null) {
       const challenge = await issueOtp({
         destination: phone,
-        channel: 'sms',
         purpose: 'claim',
         accountId: existing.id,
         details,
@@ -83,7 +82,6 @@ export const POST = route(async ({ request }) => {
     if (existing.status === 'PENDING_VERIFICATION') {
       const challenge = await issueOtp({
         destination: phone,
-        channel: 'sms',
         purpose: 'signup',
         accountId: existing.id,
         details,
@@ -113,7 +111,6 @@ export const POST = route(async ({ request }) => {
 
   const challenge = await issueOtp({
     destination: phone,
-    channel: 'sms',
     purpose: 'signup',
     accountId: account.id,
     details,
