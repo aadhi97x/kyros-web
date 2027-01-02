@@ -6,11 +6,11 @@
  * be revoked the same way, and a script on the page can never read it.
  */
 
-import { cookies } from 'next/headers';
+import { cookies, headers } from 'next/headers';
 import { prisma } from '../db';
 import { env } from '../env';
 import { ApiError } from '../api/errors';
-import { audit } from '../audit';
+import { audit, auditContextFrom } from '../audit';
 import { checkPassword } from './credentials';
 import { hashRefreshToken, issueRefreshToken } from './jwt';
 import { canUseDashboard } from './rbac';
@@ -22,7 +22,8 @@ const HOURS = 12;
 
 /** Signs in and sets the cookie, or throws an ApiError fit to show. */
 export async function openWebSession(phone: string, password: string): Promise<void> {
-  const { id } = await checkPassword(phone, password);
+  const context = auditContextFrom({ headers: await headers() });
+  const { id } = await checkPassword(phone, password, context);
   const actor = await loadActor(id);
   if (!canUseDashboard(actor)) {
     throw ApiError.forbidden('The dashboard is for club owners. Coaches and members use the app.');
@@ -41,7 +42,13 @@ export async function openWebSession(phone: string, password: string): Promise<v
     expires: expiresAt,
   });
 
-  await audit({ action: 'account.login', entityType: 'Account', entityId: id, actorAccountId: id });
+  await audit({
+    action: 'account.login',
+    entityType: 'Account',
+    entityId: id,
+    actorAccountId: id,
+    context,
+  });
 }
 
 /** Who is using the dashboard, or null when they have to sign in. */

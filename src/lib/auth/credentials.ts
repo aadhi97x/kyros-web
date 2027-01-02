@@ -1,6 +1,7 @@
 import { prisma } from '../db';
 import { ApiError } from '../api/errors';
 import { audit, type AuditContext } from '../audit';
+import { enforceLimits } from '../rate-limit';
 import { normalisePhone } from './otp';
 import { burnPasswordTime, verifyPassword } from './password';
 
@@ -10,8 +11,18 @@ import { burnPasswordTime, verifyPassword } from './password';
  * status: that is the caller's decision.
  */
 export async function checkPassword(phone: string, password: string, context?: AuditContext) {
+  const number = normalisePhone(phone);
+  const ip = context?.ipAddress;
+  // Strict per phone and address together, so a stranger guessing elsewhere
+  // does not lock the real person out.
+  await enforceLimits([
+    { name: 'password:phone+ip', key: `${number}|${ip ?? ''}`, max: 10, minutes: 15 },
+    { name: 'password:phone', key: number, max: 100, minutes: 15 },
+    { name: 'password:ip', key: ip, max: 200, minutes: 15 },
+  ]);
+
   const account = await prisma.account.findUnique({
-    where: { phone: normalisePhone(phone) },
+    where: { phone: number },
     select: {
       id: true,
       name: true,

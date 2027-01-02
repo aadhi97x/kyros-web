@@ -5,6 +5,7 @@ import { ok } from '@/lib/api/response';
 import { parseBody, route } from '@/lib/api/handler';
 import { normalisePhone, verifyOtp } from '@/lib/auth/otp';
 import { issueRefreshToken, signAccessToken } from '@/lib/auth/jwt';
+import { enforceLimits } from '@/lib/rate-limit';
 import { audit, auditContextFrom } from '@/lib/audit';
 
 const bodySchema = z.object({
@@ -32,6 +33,8 @@ export const POST = route(async ({ request }) => {
   if (body.purpose !== 'login' && !body.challengeId) {
     throw ApiError.badRequest('Send the challengeId you were given with the code.');
   }
+
+  await enforceLimits([{ name: 'verify:ip', key: context.ipAddress, max: 200, minutes: 15 }]);
 
   const proven = await verifyOtp({
     destination: phone,

@@ -39,6 +39,7 @@ export interface CallOptions<P> {
   query?: Record<string, string>;
   body?: unknown;
   token?: string;
+  ip?: string;
   params?: P;
 }
 
@@ -52,6 +53,7 @@ export async function call<P>(handler: RouteHandler<P>, options: CallOptions<P> 
       method: options.method ?? 'GET',
       headers: {
         'content-type': 'application/json',
+        ...(options.ip ? { 'x-forwarded-for': options.ip } : {}),
         ...(options.token ? { authorization: `Bearer ${options.token}` } : {}),
       },
       ...(options.body === undefined ? {} : { body: JSON.stringify(options.body) }),

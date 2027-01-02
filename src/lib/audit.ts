@@ -8,7 +8,6 @@
  * (an identity document, a card number) is a liability, not a control.
  */
 
-import type { NextRequest } from 'next/server';
 import { prisma } from './db';
 
 export type AuditAction =
@@ -128,7 +127,7 @@ export async function audit(params: {
 }
 
 /** Pull the client identifiers off a request for the audit trail. */
-export function auditContextFrom(request: NextRequest): AuditContext {
+export function auditContextFrom(request: { headers: Headers }): AuditContext {
   const forwarded = request.headers.get('x-forwarded-for');
   return {
     ipAddress: forwarded?.split(',')[0]?.trim() ?? request.headers.get('x-real-ip'),

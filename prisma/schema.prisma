@@ -476,6 +476,18 @@ model OtpChallenge {
   @@map("otp_challenges")
 }
 
+/// Counts requests so sign-in and codes can be limited. In the database because
+/// the hosted API has no memory shared between requests.
+model RateLimit {
+  /// A keyed hash of who or what is being limited, never the number or address.
+  key      String   @id
+  count    Int
+  resetsAt DateTime @db.Timestamptz(3)
+
+  @@index([resetsAt])
+  @@map("rate_limits")
+}
+
 model RefreshToken {
   id        String  @id @default(cuid())
   accountId String

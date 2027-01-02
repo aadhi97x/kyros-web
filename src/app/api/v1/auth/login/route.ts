@@ -34,6 +34,7 @@ export const POST = route(async ({ request }) => {
       destination: phone,
       purpose: 'login',
       accountId: account?.id,
+      context,
     });
     return ok({ otpSent: true, ...challenge });
   }
@@ -47,6 +48,7 @@ export const POST = route(async ({ request }) => {
       destination: phone,
       purpose: 'signup',
       accountId: account.id,
+      context,
       details: { name: account.name, email: account.email, passwordHash: account.passwordHash },
     });
     return ok({

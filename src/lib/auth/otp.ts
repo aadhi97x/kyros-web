@@ -12,6 +12,8 @@ import { createHash, randomInt, timingSafeEqual } from 'node:crypto';
 import { env } from '../env';
 import { prisma } from '../db';
 import { ApiError } from '../api/errors';
+import type { AuditContext } from '../audit';
+import { enforceLimits } from '../rate-limit';
 import { sendCodeBySms, smsIsConfigured } from '../sms';
 
 export type OtpPurpose = 'signup' | 'login' | 'phone_change' | 'claim';
@@ -69,8 +71,9 @@ export async function issueOtp(params: {
   purpose: OtpPurpose;
   accountId?: string;
   details?: UnprovenDetails;
+  context?: AuditContext;
 }): Promise<OtpIssueResult> {
-  const { destination, purpose, accountId, details } = params;
+  const { destination, purpose, accountId, details, context } = params;
   const config = env();
   assertCanSendCodes();
 
@@ -88,6 +91,15 @@ export async function issueOtp(params: {
         `Wait ${Math.ceil(config.OTP_RESEND_COOLDOWN_SECONDS - ageSeconds)}s before requesting another code.`,
       );
     }
+  }
+
+  await enforceLimits([
+    { name: 'code:phone', key: destination, max: 5, minutes: 60 },
+    // Generous, because a whole ground can share one connection.
+    { name: 'code:ip', key: context?.ipAddress, max: 100, minutes: 60 },
+  ]);
+
+  if (recent) {
     // Supersede the old challenge so only one code is ever live.
     await prisma.otpChallenge.update({
       where: { id: recent.id },
@@ -138,7 +150,7 @@ export async function issueOtp(params: {
 }
 
 /** A new code in place of an earlier one, for the same purpose and details. */
-export async function resendOtp(challengeId: string): Promise<OtpIssueResult> {
+export async function resendOtp(challengeId: string, context?: AuditContext): Promise<OtpIssueResult> {
   const previous = await prisma.otpChallenge.findUnique({ where: { id: challengeId } });
   if (!previous || previous.createdAt.getTime() < Date.now() - RESEND_WINDOW_MS) {
     throw new ApiError('OTP_INVALID', 'That request is too old. Go back and start again.');
@@ -148,6 +160,7 @@ export async function resendOtp(challengeId: string): Promise<OtpIssueResult> {
     destination: previous.destination,
     purpose: previous.purpose as OtpPurpose,
     accountId: previous.accountId ?? undefined,
+    context,
     details: {
       name: previous.name,
       email: previous.email,

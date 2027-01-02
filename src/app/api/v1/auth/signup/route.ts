@@ -5,6 +5,7 @@ import { created } from '@/lib/api/response';
 import { parseBody, route } from '@/lib/api/handler';
 import { checkPasswordPolicy, hashPassword } from '@/lib/auth/password';
 import { assertCanSendCodes, isValidIndianMobile, issueOtp, normalisePhone } from '@/lib/auth/otp';
+import { enforceLimits } from '@/lib/rate-limit';
 import { audit, auditContextFrom } from '@/lib/audit';
 
 const bodySchema = z.object({
@@ -27,6 +28,9 @@ export const POST = route(async ({ request }) => {
   const body = await parseBody(request, bodySchema);
   assertCanSendCodes();
   const context = auditContextFrom(request);
+
+  // This answer does say whether a number is taken, so slow down anyone asking in bulk.
+  await enforceLimits([{ name: 'signup:ip', key: context.ipAddress, max: 100, minutes: 60 }]);
 
   const phone = normalisePhone(body.phone);
   if (!isValidIndianMobile(phone)) {
@@ -70,6 +74,7 @@ export const POST = route(async ({ request }) => {
         purpose: 'claim',
         accountId: existing.id,
         details,
+        context,
       });
       return created({
         accountId: existing.id,
@@ -85,6 +90,7 @@ export const POST = route(async ({ request }) => {
         purpose: 'signup',
         accountId: existing.id,
         details,
+        context,
       });
       return created({
         accountId: existing.id,
@@ -114,6 +120,7 @@ export const POST = route(async ({ request }) => {
     purpose: 'signup',
     accountId: account.id,
     details,
+    context,
   });
 
   await audit({
