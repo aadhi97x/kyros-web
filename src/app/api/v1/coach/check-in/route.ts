@@ -1,7 +1,9 @@
 import { z } from 'zod';
+import { prisma } from '@/lib/db';
 import { ApiError } from '@/lib/api/errors';
 import { ok } from '@/lib/api/response';
 import { authedRoute, parseBody } from '@/lib/api/handler';
+import { assertCanManageSession } from '@/lib/auth/rbac';
 import { recordCoachCheckIn } from '@/domain/attendance/service';
 import { auditContextFrom } from '@/lib/audit';
 
@@ -25,8 +27,20 @@ export const POST = authedRoute(async ({ request, actor }) => {
   const body = await parseBody(request, bodySchema);
   const context = auditContextFrom(request);
 
-  const coachId = actor.coachIds[0];
-  if (!coachId) throw ApiError.forbidden('Only coaches can check in.');
+  const centre = await prisma.centre.findUnique({
+    where: { id: body.centreId },
+    select: { clubId: true },
+  });
+  const coachId = centre ? actor.coachIdByClub[centre.clubId] : undefined;
+  if (!centre || !coachId) {
+    throw ApiError.forbidden('You can only check in at a club you coach at.');
+  }
+  if (body.sessionId) {
+    const session = await assertCanManageSession(actor, body.sessionId);
+    if (session.clubId !== centre.clubId) {
+      throw ApiError.badRequest('That session is not at this club.');
+    }
+  }
 
   const result = await recordCoachCheckIn({
     coachId,
