@@ -605,6 +605,7 @@ export const endpoints = {
   'POST /api/v1/auth/resend': otpChallengeSchema,
   'POST /api/v1/auth/refresh': authTokensSchema,
   'DELETE /api/v1/auth/refresh': null,
+  'GET /api/v1/accounts/me': accountSummarySchema,
   'PATCH /api/v1/accounts/me': accountSummarySchema,
   'GET /api/v1/players': z.array(playerProfileSchema),
   'POST /api/v1/players': playerCreatedSchema,
@@ -639,6 +640,7 @@ export type ApiErrorCode = z.infer<typeof apiErrorCodeSchema>;
 export type AuthAccount = z.infer<typeof authAccountSchema>;
 export type AuthTokens = z.infer<typeof authTokensSchema>;
 export type AuthSession = z.infer<typeof authSessionSchema>;
+export type AccountSummary = z.infer<typeof accountSummarySchema>;
 export type OtpChallenge = z.infer<typeof otpChallengeSchema>;
 export type SignupResponse = z.infer<typeof signupResponseSchema>;
 export type LoginNeedsVerification = z.infer<typeof loginNeedsVerificationSchema>;

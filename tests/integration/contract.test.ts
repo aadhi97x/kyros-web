@@ -98,6 +98,7 @@ describe('API contract', () => {
     const session = await check('POST /api/v1/auth/verify', verify.POST, {
       body: { phone, code: again.devCode, challengeId: again.challengeId, purpose: 'signup' },
     });
+    await check('GET /api/v1/accounts/me', me.GET, { token: session.accessToken });
     await check('PATCH /api/v1/accounts/me', me.PATCH, {
       token: session.accessToken,
       body: { type: 'GUARDIAN' },
