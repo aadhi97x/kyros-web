@@ -85,6 +85,10 @@ const envSchema = z.object({
   /** Sent by the scheduler that starts the daily jobs. They stay off without it. */
   CRON_SECRET: optionalText,
 
+  /** Where people can reach Kyros. Shown on the help and privacy pages. */
+  SUPPORT_EMAIL: optionalText,
+  SUPPORT_PHONE: optionalText,
+
   LOG_LEVEL: z.enum(['debug', 'info', 'warn', 'error']).default('info'),
 });
 

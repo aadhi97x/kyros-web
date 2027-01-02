@@ -89,11 +89,6 @@ export async function assertCanManageSession(
   throw ApiError.forbidden('You are not part of this club.');
 }
 
-/** The web dashboard shows money and members, so coaches stay out of it. */
-export function canUseDashboard(actor: Actor): boolean {
-  return actor.isPlatformAdmin || actor.roles.includes('CLUB_OWNER');
-}
-
 // ---------------------------------------------------------------------------
 // Member scope
 // ---------------------------------------------------------------------------

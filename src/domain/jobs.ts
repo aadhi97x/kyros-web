@@ -10,7 +10,7 @@
 import { after } from 'next/server';
 import { prisma } from '@/lib/db';
 import { env } from '@/lib/env';
-import { DAY_MS, showDate } from '@/lib/ist';
+import { addMonths, DAY_MS, showDate } from '@/lib/ist';
 import { notify } from '@/lib/notify';
 import { eraseDueAccounts } from './account/service';
 import { parseClubConfigSafe } from './config/engine';
@@ -38,6 +38,7 @@ export async function runJobs(now = new Date()): Promise<{ failed: string[] }> {
     ['verifications', () => expireStaleRequests()],
     ['birthdays', () => updateMinors()],
     ['erasure', () => eraseDueAccounts(now)],
+    ['old records', () => deleteOldRecords(now)],
   ];
   const failed: string[] = [];
   for (const [name, job] of jobs) {
@@ -145,4 +146,19 @@ async function updateMinors(): Promise<void> {
   });
   const ids = grown.filter((player) => !deriveIsMinor(player.dateOfBirth)).map(({ id }) => id);
   await prisma.playerProfile.updateMany({ where: { id: { in: ids } }, data: { isMinor: false } });
+}
+
+/** What the consent notice promises: three years after a player has left. */
+const KEEP_MONTHS = 36;
+
+async function deleteOldRecords(now: Date): Promise<void> {
+  const limit = addMonths(now, -KEEP_MONTHS);
+  const left = {
+    memberships: {
+      some: {},
+      every: { status: { in: ['CANCELLED' as const, 'EXPIRED' as const] }, endDate: { lt: limit } },
+    },
+  };
+  await prisma.assessment.deleteMany({ where: { createdAt: { lt: limit }, playerProfile: left } });
+  await prisma.attendance.deleteMany({ where: { markedAt: { lt: limit }, playerProfile: left } });
 }

@@ -4,6 +4,12 @@ const nextConfig: NextConfig = {
   reactStrictMode: true,
   poweredByHeader: false,
   serverExternalPackages: ['@prisma/client', 'bcryptjs'],
+  // Pictures are made smaller in the browser before they are sent.
+  experimental: { serverActions: { bodySizeLimit: '2mb' } },
+  async rewrites() {
+    // The member and coach app, built for the browser into public/app.
+    return [{ source: '/app/:path*', destination: '/app/index.html' }];
+  },
   async headers() {
     return [
       {
@@ -21,7 +27,8 @@ const nextConfig: NextConfig = {
       },
       {
         // API responses carry personal data — never cache them at the edge.
-        source: '/api/:path*',
+        // Pictures set their own.
+        source: '/api/:path((?!v1/files/).*)',
         headers: [{ key: 'Cache-Control', value: 'no-store, private' }],
       },
     ];

@@ -1,5 +1,5 @@
 /**
- * Sign-in for the web dashboard.
+ * Sign-in for the web site.
  *
  * The browser holds an opaque token in an HTTP-only cookie; the database holds
  * its hash, in the same table as the app's refresh tokens. So a web session can
@@ -7,32 +7,36 @@
  */
 
 import { cookies, headers } from 'next/headers';
+import { cache } from 'react';
 import { prisma } from '../db';
 import { env } from '../env';
 import { ApiError } from '../api/errors';
-import { audit, auditContextFrom } from '../audit';
+import { audit, auditContextFrom, type AuditContext } from '../audit';
 import { checkPassword } from './credentials';
 import { hashRefreshToken, issueRefreshToken } from './jwt';
-import { canUseDashboard } from './rbac';
 import { loadActor, type Actor } from './session';
 
 const COOKIE = 'kyros_session';
 const DEVICE = 'web-dashboard';
-const HOURS = 12;
+const HOURS = 24 * 14;
 
 /** Signs in and sets the cookie, or throws an ApiError fit to show. */
-export async function openWebSession(phone: string, password: string): Promise<void> {
+export async function openWebSession(phone: string, password: string): Promise<Actor> {
   const context = auditContextFrom({ headers: await headers() });
-  const { id } = await checkPassword(phone, password, context);
-  const actor = await loadActor(id);
-  if (!canUseDashboard(actor)) {
-    throw ApiError.forbidden('The dashboard is for club owners. Coaches and members use the app.');
+  const account = await checkPassword(phone, password, context);
+  if (env().PHONE_VERIFICATION === 'required' && account.status === 'ACTIVE' && !account.phoneVerifiedAt) {
+    throw ApiError.forbidden('Verify your phone number to continue.');
   }
+  return startWebSession(account.id, context);
+}
 
+/** For somebody who has just proved who they are in another way. */
+export async function startWebSession(accountId: string, context?: AuditContext): Promise<Actor> {
+  const actor = await loadActor(accountId);
   const { token, hash } = issueRefreshToken();
   const expiresAt = new Date(Date.now() + HOURS * 60 * 60 * 1000);
   await prisma.refreshToken.create({
-    data: { accountId: id, tokenHash: hash, deviceId: DEVICE, expiresAt },
+    data: { accountId, tokenHash: hash, deviceId: DEVICE, expiresAt },
   });
   (await cookies()).set(COOKIE, token, {
     httpOnly: true,
@@ -41,18 +45,19 @@ export async function openWebSession(phone: string, password: string): Promise<v
     path: '/',
     expires: expiresAt,
   });
-
+  await prisma.account.update({ where: { id: accountId }, data: { lastLoginAt: new Date() } });
   await audit({
     action: 'account.login',
     entityType: 'Account',
-    entityId: id,
-    actorAccountId: id,
+    entityId: accountId,
+    actorAccountId: accountId,
     context,
   });
+  return actor;
 }
 
-/** Who is using the dashboard, or null when they have to sign in. */
-export async function currentWebActor(): Promise<Actor | null> {
+/** Who is using the site, or null when they have to sign in. Read once a page. */
+export const currentWebActor = cache(async (): Promise<Actor | null> => {
   const token = (await cookies()).get(COOKIE)?.value;
   if (!token) return null;
 
@@ -65,14 +70,13 @@ export async function currentWebActor(): Promise<Actor | null> {
   }
 
   try {
-    const actor = await loadActor(session.accountId);
-    return canUseDashboard(actor) ? actor : null;
+    return await loadActor(session.accountId);
   } catch (error) {
     // Suspended or erased since signing in.
     if (error instanceof ApiError) return null;
     throw error;
   }
-}
+});
 
 export async function closeWebSession(): Promise<void> {
   const jar = await cookies();

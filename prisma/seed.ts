@@ -1,232 +1,147 @@
 /**
- * Development seed.
+ * Sample data: two clubs and a turf with a few months of ordinary use behind
+ * them, so every screen has something to show.
  *
- * Creates two clubs with deliberately OPPOSITE configurations, because the
- * whole product hinges on the member flow branching correctly:
+ *   Bengaluru Strikers FC   demo first, the club picks the batch and approves,
+ *                           instalments, pauses, waitlist
+ *   Kochi Coastal Academy   families pick a batch, pay and start
  *
- *   • Bengaluru Strikers FC — demos required, coach-assigned batches, approval
- *     gate, part payment, waitlist. The maximally-gated path.
- *   • Kochi Coastal Academy — no demo, member self-select, auto-confirm, pay in
- *     full, no waitlist. The straight-through path.
- *
- * Running the enrollment state machine against both is the fastest way to see
- * whether a change broke the config engine.
- *
- * Never run against production: it deletes everything first.
+ * It deletes everything first, so never run it where real people are.
  */
 
-import { PrismaClient, Prisma } from '@prisma/client';
+import { Prisma } from '@prisma/client';
 import bcrypt from 'bcryptjs';
+import { prisma } from '../src/lib/db';
+import { addDays, addMonths, DAY_MS, istDay, istTime, weekday } from '../src/lib/ist';
+import { syncBatchThread } from '../src/domain/chat/service';
 import { applyConfigPatch, defaultClubConfig, serialiseClubConfig } from '../src/domain/config/engine';
+import { CONSENT_NOTICE_VERSION, renderNotice, type ConsentScope } from '../src/domain/consent/scopes';
 import { deriveIsMinor } from '../src/domain/player/age';
-
-const prisma = new PrismaClient();
+import { planSessions } from '../src/domain/schedule/service';
 
 const LOCAL_PASSWORD = 'kyros-dev-2026';
 const PASSWORD = process.env.SEED_PASSWORD || LOCAL_PASSWORD;
+const NOW = new Date();
+const TODAY = istDay(NOW);
+const MONTH = istTime(`${TODAY.slice(0, 7)}-01`);
+
+/** The same sequence every time, so two runs give the same data. */
+let state = 7;
+const random = () => {
+  state = (state * 48271) % 2147483647;
+  return state / 2147483647;
+};
+const pick = <T>(list: readonly T[]): T => list[Math.floor(random() * list.length)]!;
+const json = (config: Parameters<typeof serialiseClubConfig>[0]) =>
+  serialiseClubConfig(config) as Prisma.InputJsonObject;
+const weekly = (days: number[], startMinute: number, minutes = 90) =>
+  days.map((dayOfWeek) => ({ dayOfWeek, startMinute, endMinute: startMinute + minutes }));
 
 /** The local password is published in the README, so it never leaves this machine. */
-function assertPasswordFitsDatabase() {
+function assertMaySeed() {
+  if (process.env.NODE_ENV === 'production') throw new Error('Refusing to seed a production database.');
   const { hostname } = new URL(process.env.DATABASE_URL ?? '');
   if (!['localhost', '127.0.0.1', '[::1]'].includes(hostname) && PASSWORD === LOCAL_PASSWORD) {
     throw new Error('Set SEED_PASSWORD to a private value before seeding a hosted database.');
   }
 }
 
-function yearsAgo(years: number): Date {
-  const date = new Date();
-  date.setFullYear(date.getFullYear() - years);
-  return date;
-}
+const BOYS = ['Aditya', 'Rohan', 'Kabir', 'Vihaan', 'Ishaan', 'Nikhil', 'Farhan', 'Joel', 'Arnav', 'Dev', 'Karthik', 'Sameer', 'Yash', 'Neel', 'Rehan', 'Tarun'];
+const GIRLS = ['Meera', 'Ananya', 'Zara', 'Riya', 'Tara', 'Sana', 'Kavya', 'Nila'];
+const ADULTS = ['Manoj', 'Sneha', 'Rakesh', 'Divya', 'Imran', 'Lakshmi', 'George', 'Pooja', 'Vikram', 'Asha'];
+const SURNAMES = ['Nair', 'Iyer', 'Rao', 'Khan', 'Fernandes', 'Reddy', 'Patil', 'Menon', 'Gowda', 'Shetty', 'Thomas', 'Joshi'];
+const SCOPES: ConsentScope[] = ['ENROLLMENT_ADMIN', 'ATTENDANCE_RECORDS', 'COACH_ASSESSMENTS', 'MEDICAL_EMERGENCY', 'BATCH_CHAT'];
 
-/** 0 = Sunday. Minutes from midnight. */
-function schedule(days: number[], startMinute: number, durationMinutes = 90) {
-  return days.map((dayOfWeek) => ({
-    dayOfWeek,
-    startMinute,
-    endMinute: startMinute + durationMinutes,
-  }));
-}
-
-async function reset() {
-  if (process.env.NODE_ENV === 'production') {
-    throw new Error('Refusing to seed a production database.');
-  }
-  assertPasswordFitsDatabase();
-  // Order matters — children before parents.
-  await prisma.$transaction([
-    prisma.auditEvent.deleteMany(),
-    prisma.notification.deleteMany(),
-    prisma.chatMessage.deleteMany(),
-    prisma.chatParticipant.deleteMany(),
-    prisma.chatThread.deleteMany(),
-    prisma.walletEntry.deleteMany(),
-    prisma.payment.deleteMany(),
-    prisma.instalment.deleteMany(),
-    prisma.membershipPause.deleteMany(),
-    prisma.membershipAddOn.deleteMany(),
-    prisma.membership.deleteMany(),
-    prisma.waitlistEntry.deleteMany(),
-    prisma.assessment.deleteMany(),
-    prisma.attendance.deleteMany(),
-    prisma.coachCheckIn.deleteMany(),
-    prisma.session.deleteMany(),
-    prisma.demoBooking.deleteMany(),
-    prisma.demoSlot.deleteMany(),
-    prisma.packageAddOn.deleteMany(),
-    prisma.package.deleteMany(),
-    prisma.batchSchedule.deleteMany(),
-    prisma.batch.deleteMany(),
-    prisma.coachAvailability.deleteMany(),
-    prisma.coachCentre.deleteMany(),
-    prisma.coach.deleteMany(),
-    prisma.centre.deleteMany(),
-    prisma.booking.deleteMany(),
-    prisma.venueBlock.deleteMany(),
-    prisma.venueAvailability.deleteMany(),
-    prisma.venue.deleteMany(),
-    prisma.club.deleteMany(),
-    prisma.consentRecord.deleteMany(),
-    prisma.playerProfile.deleteMany(),
-    prisma.refreshToken.deleteMany(),
-    prisma.otpChallenge.deleteMany(),
-    prisma.device.deleteMany(),
-    prisma.account.deleteMany(),
-  ]);
-}
-
-async function main() {
-  console.info('Resetting database…');
-  await reset();
-
-  const passwordHash = await bcrypt.hash(PASSWORD, 10);
-  const base = {
-    passwordHash,
-    status: 'ACTIVE' as const,
-    phoneVerifiedAt: new Date(),
-  };
-
-  console.info('Creating accounts…');
-
-  const owner = await prisma.account.create({
-    data: { ...base, name: 'Ravi Menon', phone: '+919800000001', email: 'ravi@strikers.test', role: 'CLUB_OWNER', type: 'UNSET' },
-  });
-  const owner2 = await prisma.account.create({
-    data: { ...base, name: 'Anjali Nair', phone: '+919800000002', email: 'anjali@coastal.test', role: 'CLUB_OWNER', type: 'UNSET' },
-  });
-  const coachAccount = await prisma.account.create({
-    data: { ...base, name: 'Suresh Kumar', phone: '+919800000003', email: 'suresh@strikers.test', role: 'COACH', type: 'UNSET' },
-  });
-  const parent = await prisma.account.create({
-    data: { ...base, name: 'Priya Sharma', phone: '+919800000010', email: 'priya@example.test', role: 'MEMBER', type: 'GUARDIAN', origin: 'GUARDIAN_SIGNUP', walletBalancePaise: 50_000 },
-  });
-  const adultPlayer = await prisma.account.create({
-    data: { ...base, name: 'Arjun Das', phone: '+919800000011', email: 'arjun@example.test', role: 'MEMBER', type: 'ADULT_PLAYER', origin: 'ADULT_SIGNUP' },
-  });
-  const venueOwner = await prisma.account.create({
-    data: { ...base, name: 'Faizal Rahman', phone: '+919800000020', email: 'faizal@turf.test', role: 'VENUE_OWNER', type: 'UNSET' },
-  });
-  await prisma.account.create({
-    data: { ...base, name: 'Platform Admin', phone: '+919800000099', email: 'admin@kyros.test', role: 'PLATFORM_ADMIN', type: 'UNSET' },
-  });
-
-  console.info('Creating player profiles…');
-
-  const aarav = await prisma.playerProfile.create({
-    data: {
-      accountId: parent.id,
-      fullName: 'Aarav Sharma',
-      dateOfBirth: yearsAgo(11),
-      gender: 'MALE',
-      positions: ['Midfielder'],
-      preferredFoot: 'RIGHT',
-      emergencyName: 'Priya Sharma',
-      emergencyPhone: '+919800000010',
-      emergencyRelation: 'Mother',
-      isMinor: deriveIsMinor(yearsAgo(11)),
-    },
-  });
-
-  const diya = await prisma.playerProfile.create({
-    data: {
-      accountId: parent.id,
-      fullName: 'Diya Sharma',
-      dateOfBirth: yearsAgo(8),
-      gender: 'FEMALE',
-      positions: ['Forward'],
-      emergencyName: 'Priya Sharma',
-      emergencyPhone: '+919800000010',
-      isMinor: deriveIsMinor(yearsAgo(8)),
-    },
-  });
-
-  const arjunProfile = await prisma.playerProfile.create({
-    data: {
-      accountId: adultPlayer.id,
-      fullName: 'Arjun Das',
-      dateOfBirth: yearsAgo(26),
-      gender: 'MALE',
-      positions: ['Defender'],
-      isMinor: false,
-    },
-  });
-
-  // Consent for one child only — so the enrollment state machine has a live
-  // CONSENT_REQUIRED case to hit with the other.
+async function consent(playerProfileId: string, accountId: string) {
   await prisma.consentRecord.create({
     data: {
-      playerProfileId: aarav.id,
-      consentingAccountId: parent.id,
-      scopes: ['ENROLLMENT_ADMIN', 'ATTENDANCE_RECORDS', 'COACH_ASSESSMENTS', 'MEDICAL_EMERGENCY'],
-      noticeVersion: '2026-01-15.v1',
-      noticeText: 'Seeded consent record — see src/domain/consent/scopes.ts for the real notice.',
+      playerProfileId,
+      consentingAccountId: accountId,
+      scopes: SCOPES,
+      noticeVersion: CONSENT_NOTICE_VERSION,
+      noticeText: renderNotice(SCOPES),
       verificationMethod: 'MOCK',
-      verificationReference: 'mock_seed_reference',
-      verifiedAt: new Date(),
+      verificationReference: 'sample_data',
+      verifiedAt: NOW,
       state: 'ACTIVE',
     },
   });
-  await prisma.account.update({ where: { id: parent.id }, data: { hasConsentOnFile: true } });
+  await prisma.account.update({ where: { id: accountId }, data: { hasConsentOnFile: true } });
+}
 
-  console.info('Creating clubs…');
+const bornFor = (age: number) => new Date(addMonths(NOW, -12 * age).getTime() - (20 + Math.floor(random() * 300)) * DAY_MS);
 
-  // --- Club A: every gate switched on ---------------------------------------
-  const strictConfig = applyConfigPatch(defaultClubConfig(), {
-    demo: { enabled: true, requiredBeforeEnrollment: true, feePaise: 20_000, bookingWindowDays: 21 },
-    enrollment: {
-      batchAssignment: 'COACH_ASSIGNED',
-      approval: 'REQUIRED',
-      waitlistEnabled: true,
-      waitlistMaxSize: 20,
-      trialClassEnabled: false,
-    },
-    payments: { partPaymentAllowed: true, partPaymentSplits: 3, partPaymentUpfrontBps: 4000 },
-    pause: { allowed: true, minDays: 14, maxDaysPerYear: 60, noticeDays: 5 },
-    refunds: { carryover: 'CARRYOVER_CREDIT', refundIfNeverAttended: true, cancellationNoticeDays: 30 },
-    attendance: { absenteeFollowUpAfterMisses: 3, absenteeLookbackDays: 30 },
-    communication: { chatEnabled: true, batchChatEnabled: true, directChatEnabled: true },
-  });
+async function main() {
+  assertMaySeed();
+  console.info('Emptying the database…');
+  await prisma.$executeRawUnsafe(
+    'TRUNCATE TABLE "accounts", "clubs", "venues", "audit_events", "notifications", "rate_limits" CASCADE',
+  );
 
+  const passwordHash = await bcrypt.hash(PASSWORD, 10);
+  let nextPhone = 9_810_000_100;
+  const person = (name: string, role: 'MEMBER' | 'CLUB_OWNER' | 'COACH' | 'VENUE_OWNER' | 'PLATFORM_ADMIN', phone?: string, type: 'GUARDIAN' | 'ADULT_PLAYER' | 'UNSET' = 'UNSET') =>
+    prisma.account.create({
+      data: { name, role, type, phone: phone ?? `+91${nextPhone++}`, passwordHash, status: 'ACTIVE', phoneVerifiedAt: NOW },
+    });
+
+  console.info('People…');
+  const ravi = await person('Ravi Menon', 'CLUB_OWNER', '+919800000001');
+  const anjali = await person('Anjali Nair', 'CLUB_OWNER', '+919800000002');
+  const suresh = await person('Suresh Kumar', 'COACH', '+919800000003');
+  const leena = await person('Leena Mathew', 'COACH', '+919800000004');
+  const priya = await person('Priya Sharma', 'MEMBER', '+919800000010', 'GUARDIAN');
+  const arjun = await person('Arjun Das', 'MEMBER', '+919800000011', 'ADULT_PLAYER');
+  const faizal = await person('Faizal Rahman', 'VENUE_OWNER', '+919800000020');
+  await person('Kyros Support', 'PLATFORM_ADMIN', '+919800000099');
+
+  const player = async (account: { id: string; name: string; phone: string }, fullName: string, age: number, more: Partial<Prisma.PlayerProfileUncheckedCreateInput> = {}) => {
+    const dateOfBirth = bornFor(age);
+    const isMinor = deriveIsMinor(dateOfBirth);
+    const created = await prisma.playerProfile.create({
+      data: {
+        accountId: account.id,
+        fullName,
+        dateOfBirth,
+        isMinor,
+        positions: [pick(['Goalkeeper', 'Defender', 'Midfielder', 'Forward'])],
+        preferredFoot: random() < 0.8 ? 'RIGHT' : 'LEFT',
+        emergencyName: account.name,
+        emergencyPhone: account.phone,
+        ...more,
+      },
+    });
+    return created;
+  };
+
+  console.info('Bengaluru Strikers FC…');
   const strikers = await prisma.club.create({
     data: {
-      ownerAccountId: owner.id,
+      ownerAccountId: ravi.id,
       name: 'Bengaluru Strikers FC',
       slug: 'bengaluru-strikers-fc',
       description:
-        'Grassroots to elite pathway in south Bengaluru. Demo-first admissions, coach-led batch placement.',
+        'Football for ages 6 to 16 and adults in Koramangala, with licensed coaches and small groups. Come for a demo session first; the coach then suggests the right batch.',
       contactEmail: 'hello@strikers.test',
-      contactPhone: '+919800000001',
+      contactPhone: ravi.phone,
       status: 'PUBLISHED',
-      publishedAt: new Date(),
+      publishedAt: addMonths(NOW, -8),
       trainingMode: 'BOTH',
       setupStep: 10,
-      ratingAverage: 4.6,
-      ratingCount: 84,
-      config: serialiseClubConfig(strictConfig) as Prisma.InputJsonObject,
+      upiId: 'strikers@okhdfcbank',
+      upiName: 'Bengaluru Strikers FC',
+      config: json(
+        applyConfigPatch(defaultClubConfig(), {
+          demo: { enabled: true, requiredBeforeEnrollment: true, feePaise: 20_000 },
+          enrollment: { batchAssignment: 'COACH_ASSIGNED', approval: 'REQUIRED', waitlistMaxSize: 20 },
+          payments: { partPaymentAllowed: true, partPaymentSplits: 3, partPaymentUpfrontBps: 4000 },
+          pause: { minDays: 14, noticeDays: 5 },
+          communication: { directChatEnabled: true },
+        }),
+      ),
     },
   });
-
-  const strikersCentre = await prisma.centre.create({
+  const koramangala = await prisma.centre.create({
     data: {
       clubId: strikers.id,
       name: 'Koramangala Ground',
@@ -236,423 +151,341 @@ async function main() {
       pincode: '560034',
       latitude: 12.9345,
       longitude: 77.6266,
-      geofenceRadiusM: 120,
-      capacity: 60,
       amenities: ['Floodlights', 'Changing rooms', 'Parking', 'Drinking water'],
     },
   });
-
-  const coach = await prisma.coach.create({
-    data: {
-      clubId: strikers.id,
-      accountId: coachAccount.id,
-      name: 'Suresh Kumar',
-      qualification: 'AFC B Licence',
-      bio: 'Fourteen years coaching youth football across Karnataka.',
-      phone: '+919800000003',
-      centres: { create: { centreId: strikersCentre.id } },
-      availability: {
-        create: schedule([1, 3, 5], 16 * 60).map((slot) => ({
-          dayOfWeek: slot.dayOfWeek,
-          startMinute: slot.startMinute,
-          endMinute: slot.endMinute + 60,
-        })),
+  const coachOf = (account: { id: string; name: string; phone: string }, clubId: string, centreId: string, qualification: string, bio: string) =>
+    prisma.coach.create({
+      data: {
+        clubId,
+        accountId: account.id,
+        name: account.name,
+        phone: account.phone,
+        qualification,
+        bio,
+        centres: { create: { centreId } },
+        availability: { create: weekly([1, 2, 3, 4, 5, 6], 16 * 60, 180) },
       },
-    },
-  });
+    });
+  const coachSuresh = await coachOf(suresh, strikers.id, koramangala.id, 'AFC B Licence', 'Fourteen years with youth teams across Karnataka.');
+  const coachLeena = await coachOf(leena, strikers.id, koramangala.id, 'AIFF D Licence', 'Played for the state; works with the youngest groups.');
 
-  const u12 = await prisma.batch.create({
-    data: {
-      clubId: strikers.id,
-      centreId: strikersCentre.id,
-      coachId: coach.id,
-      name: 'U-12 Development',
-      mode: 'ACADEMY',
-      type: 'GENERAL',
-      minAge: 9,
-      maxAge: 12,
-      skillLevel: 'BEGINNER',
-      capacity: 24,
-      activeCount: 18,
-      entryRules: 'Demo session required. Coach places the player after assessment.',
-      schedule: { create: schedule([1, 3, 5], 16 * 60) },
-    },
-  });
+  const batch = (data: Omit<Prisma.BatchUncheckedCreateInput, 'clubId' | 'centreId'>, clubId = strikers.id, centreId = koramangala.id) =>
+    prisma.batch.create({ data: { ...data, clubId, centreId } });
+  const syllabus = ['First touch and turning', 'Passing under pressure', '1v1 defending', 'Finishing', 'Small-sided games'].map((title) => ({ title, detail: '' }));
+  const u9 = await batch({ name: 'Under 9', mode: 'ACADEMY', minAge: 6, maxAge: 9, capacity: 16, coachId: coachLeena.id, syllabus, schedule: { create: weekly([2, 4], 16 * 60 + 30, 60) } });
+  const u12 = await batch({ name: 'Under 12', mode: 'ACADEMY', minAge: 9, maxAge: 12, capacity: 20, coachId: coachSuresh.id, syllabus, schedule: { create: weekly([1, 3, 5], 16 * 60 + 30) } });
+  const u16 = await batch({ name: 'Under 16 squad', mode: 'ACADEMY', type: 'SQUAD', skillLevel: 'ADVANCED', minAge: 13, maxAge: 16, capacity: 14, coachId: coachSuresh.id, entryRules: 'By selection. Players come to at least four of every five sessions.', syllabus, schedule: { create: weekly([1, 3, 5], 18 * 60 + 15) } });
+  const weekend = await batch({ name: 'Adults, weekend mornings', mode: 'CREDITS', skillLevel: 'INTERMEDIATE', minAge: 17, maxAge: 50, capacity: 22, coachId: coachLeena.id, schedule: { create: weekly([0, 6], 7 * 60) } });
 
-  // A deliberately FULL batch, so the waitlist branch is reachable in the app.
-  const u16Elite = await prisma.batch.create({
-    data: {
-      clubId: strikers.id,
-      centreId: strikersCentre.id,
-      coachId: coach.id,
-      name: 'U-16 Elite Squad',
-      mode: 'ACADEMY',
-      type: 'ELITE',
-      minAge: 13,
-      maxAge: 16,
-      skillLevel: 'ADVANCED',
-      capacity: 18,
-      activeCount: 18,
-      entryRules: 'Trials only. Minimum 80% attendance commitment.',
-      schedule: { create: schedule([2, 4, 6], 17 * 60, 120) },
-    },
-  });
+  const sold = (data: Omit<Prisma.PackageUncheckedCreateInput, 'clubId'>, clubId = strikers.id) => prisma.package.create({ data: { ...data, clubId } });
+  const kit = { create: [{ name: 'Jersey and shorts', pricePaise: 120_000, mandatory: true, oneTime: true }, { name: 'Training bag', pricePaise: 90_000, mandatory: false, oneTime: true }] };
+  const u9Monthly = await sold({ batchId: u9.id, tierName: 'Monthly, 2 days a week', mode: 'ACADEMY', billingType: 'MONTHLY', pricePaise: 220_000, registrationFeePaise: 100_000, inclusions: ['Monthly report'], addOns: kit });
+  const u12Monthly = await sold({ batchId: u12.id, tierName: 'Monthly, 3 days a week', mode: 'ACADEMY', billingType: 'MONTHLY', pricePaise: 280_000, registrationFeePaise: 150_000, partPaymentAllowed: true, inclusions: ['Monthly report', 'Match days'], addOns: kit });
+  await sold({ batchId: u12.id, tierName: 'Term of 3 months', mode: 'ACADEMY', billingType: 'TERM', termMonths: 3, pricePaise: 780_000, registrationFeePaise: 150_000, partPaymentAllowed: true, inclusions: ['Monthly report', 'Match days'], addOns: kit });
+  const u16Monthly = await sold({ batchId: u16.id, tierName: 'Squad, monthly', mode: 'ACADEMY', billingType: 'MONTHLY', pricePaise: 350_000, registrationFeePaise: 150_000, inclusions: ['Strength and conditioning', 'Tournaments'] });
+  const tenPack = await sold({ batchId: weekend.id, tierName: '10 sessions', mode: 'CREDITS', billingType: 'CREDIT_PACK', creditSessions: 10, pricePaise: 400_000 });
+  await sold({ batchId: weekend.id, tierName: 'One session', mode: 'CREDITS', billingType: 'PER_SESSION', creditSessions: 1, pricePaise: 50_000 });
 
-  await prisma.package.create({
-    data: {
-      clubId: strikers.id,
-      batchId: u12.id,
-      tierName: 'U-12 Monthly',
-      description: 'Three sessions a week, coach feedback every month.',
-      mode: 'ACADEMY',
-      billingType: 'MONTHLY',
-      pricePaise: 280_000,
-      registrationFeePaise: 150_000,
-      partPaymentAllowed: true,
-      partPaymentSplits: 3,
-      inclusions: ['3 sessions/week', 'Monthly progress note', 'Match-day selection'],
-      addOns: {
-        create: [
-          { name: 'Club jersey', pricePaise: 120_000, mandatory: true, oneTime: true },
-          { name: 'Training kit', pricePaise: 250_000, mandatory: false, oneTime: true },
-        ],
+  /** A member who joined some months ago and has paid since, perhaps not this month. */
+  const enroll = async (
+    who: { id: string; accountId: string },
+    pkg: { id: string; batchId: string | null; pricePaise: number; creditSessions: number | null },
+    clubId: string,
+    { months, owes = false, status = 'ACTIVE' as const }: { months: number; owes?: boolean; status?: 'ACTIVE' | 'PAUSED' },
+  ) => {
+    const batchId = pkg.batchId!;
+    const startDate = addMonths(MONTH, -months);
+    const credits = pkg.creditSessions;
+    const periods = credits ? 1 : months + 1;
+    const membership = await prisma.membership.create({
+      data: {
+        playerProfileId: who.id,
+        packageId: pkg.id,
+        batchId,
+        status,
+        startDate,
+        totalPaise: pkg.pricePaise * periods,
+        paidPaise: pkg.pricePaise * (periods - (owes ? 1 : 0)),
+        creditsTotal: credits,
+        creditsRemaining: credits && 2 + Math.floor(random() * 7),
+        currentPeriodStart: credits ? null : MONTH,
+        currentPeriodEnd: credits ? null : addMonths(MONTH, 1),
       },
-    },
-  });
+    });
+    for (let index = 0; index < periods; index += 1) {
+      const dueDate = addMonths(startDate, index);
+      const unpaid = owes && index === periods - 1;
+      const paidAt = new Date(Math.min(NOW.getTime() - 3_600_000, dueDate.getTime() + Math.floor(random() * 4 + 0.4) * DAY_MS));
+      const fee = await prisma.instalment.create({
+        data: {
+          membershipId: membership.id,
+          sequence: index + 1,
+          amountPaise: pkg.pricePaise,
+          dueDate,
+          paidAt: unpaid ? null : paidAt,
+          kind: index === 0 ? 'INSTALMENT' : 'RENEWAL',
+          label: index === 0 ? 'First fee' : 'Monthly fee',
+          periodStart: credits ? null : dueDate,
+          periodEnd: credits ? null : addMonths(dueDate, 1),
+        },
+      });
+      if (unpaid) continue;
+      const cash = random() < 0.25;
+      const payment = await prisma.payment.create({
+        data: {
+          accountId: who.accountId,
+          clubId,
+          membershipId: membership.id,
+          instalmentId: fee.id,
+          type: index === 0 ? 'MEMBERSHIP_FEE' : 'RENEWAL',
+          status: 'SUCCEEDED',
+          method: cash ? 'CASH' : 'UPI',
+          reference: cash ? null : String(Math.floor(random() * 9e11 + 1e11)),
+          amountPaise: pkg.pricePaise,
+          idempotencyKey: `sample:${fee.id}`,
+          paidAt,
+          createdAt: paidAt,
+        },
+      });
+      await prisma.instalment.update({ where: { id: fee.id }, data: { paymentId: payment.id } });
+    }
+    await prisma.batch.update({ where: { id: batchId }, data: { activeCount: { increment: 1 } } });
+    return membership;
+  };
 
-  await prisma.package.create({
-    data: {
-      clubId: strikers.id,
-      batchId: u16Elite.id,
-      tierName: 'Elite Term (3 months)',
-      mode: 'ACADEMY',
-      billingType: 'TERM',
-      termMonths: 3,
-      pricePaise: 1_200_000,
-      registrationFeePaise: 200_000,
-      partPaymentAllowed: true,
-      partPaymentSplits: 3,
-      inclusions: ['4 sessions/week', 'Strength & conditioning', 'Quarterly report', 'Tournament entry'],
-    },
-  });
+  const family = async (age: number) => {
+    const surname = pick(SURNAMES);
+    const parent = await person(`${pick(ADULTS)} ${surname}`, 'MEMBER', undefined, 'GUARDIAN');
+    const girl = random() < 0.35;
+    const child = await player(parent, `${pick(girl ? GIRLS : BOYS)} ${surname}`, age, {
+      gender: girl ? 'FEMALE' : 'MALE',
+      medicalNotes: random() < 0.12 ? 'Asthma, carries an inhaler' : null,
+    });
+    await consent(child.id, parent.id);
+    return child;
+  };
 
-  // Credits-mode package on the same club — spec design principle 4: mode lives
-  // on the batch, so one club runs both models side by side.
-  const adultBatch = await prisma.batch.create({
-    data: {
-      clubId: strikers.id,
-      centreId: strikersCentre.id,
-      coachId: coach.id,
-      name: 'Adult Drop-in',
-      mode: 'CREDITS',
-      type: 'GENERAL',
-      minAge: 18,
-      maxAge: 45,
-      skillLevel: 'INTERMEDIATE',
-      capacity: 30,
-      activeCount: 11,
-      schedule: { create: schedule([0, 6], 7 * 60) },
-    },
-  });
+  const aarav = await player(priya, 'Aarav Sharma', 11, { gender: 'MALE', positions: ['Midfielder'], emergencyRelation: 'Mother' });
+  await consent(aarav.id, priya.id);
+  await player(priya, 'Diya Sharma', 8, { gender: 'FEMALE', positions: ['Forward'], emergencyRelation: 'Mother' });
+  await enroll(aarav, u12Monthly, strikers.id, { months: 4 });
 
-  await prisma.package.create({
-    data: {
-      clubId: strikers.id,
-      batchId: adultBatch.id,
-      tierName: '10-session pack',
-      mode: 'CREDITS',
-      billingType: 'CREDIT_PACK',
-      pricePaise: 400_000,
-      creditSessions: 10,
-      inclusions: ['Valid 6 months', 'Book any weekend slot'],
-    },
-  });
+  const fill = async (count: number, ages: number[], pkg: Parameters<typeof enroll>[1], clubId: string) => {
+    for (let index = 0; index < count; index += 1) {
+      await enroll(await family(pick(ages)), pkg, clubId, { months: Math.floor(random() * 6), owes: random() < 0.14 });
+    }
+  };
+  await fill(11, [7, 8], u9Monthly, strikers.id);
+  await fill(15, [10, 11], u12Monthly, strikers.id);
+  await fill(14, [14, 15], u16Monthly, strikers.id);
+  const arjunPlayer = await player(arjun, 'Arjun Das', 26, { gender: 'MALE', positions: ['Defender'] });
+  await enroll(arjunPlayer, tenPack, strikers.id, { months: 1 });
+  for (let index = 0; index < 9; index += 1) {
+    const account = await person(`${pick(ADULTS)} ${pick(SURNAMES)}`, 'MEMBER', undefined, 'ADULT_PLAYER');
+    await enroll(await player(account, account.name, 20 + Math.floor(random() * 15)), tenPack, strikers.id, { months: Math.floor(random() * 4) });
+  }
 
-  // Demo slots for the next fortnight.
-  const demoSlots: Prisma.DemoSlotCreateManyInput[] = [];
-  for (let day = 2; day <= 14; day += 3) {
-    const startsAt = new Date();
-    startsAt.setDate(startsAt.getDate() + day);
-    startsAt.setHours(16, 0, 0, 0);
-    const endsAt = new Date(startsAt);
-    endsAt.setHours(17, 30, 0, 0);
-    demoSlots.push({
-      clubId: strikers.id,
-      centreId: strikersCentre.id,
-      startsAt,
-      endsAt,
-      capacity: 6,
-      bookedCount: 0,
+  // Waiting for the club: two approvals, one batch request, two on the waitlist.
+  for (let index = 0; index < 2; index += 1) {
+    const child = await family(11);
+    await prisma.membership.create({
+      data: { playerProfileId: child.id, packageId: u12Monthly.id, batchId: u12.id, status: 'PENDING_APPROVAL', totalPaise: 550_000 },
     });
   }
-  await prisma.demoSlot.createMany({ data: demoSlots });
+  await prisma.placementRequest.create({
+    data: { clubId: strikers.id, playerProfileId: (await family(8)).id, note: 'Played for a year at school.' },
+  });
+  for (let position = 1; position <= 2; position += 1) {
+    await prisma.waitlistEntry.create({
+      data: { batchId: u16.id, packageId: u16Monthly.id, playerProfileId: (await family(14)).id, position },
+    });
+  }
 
-  // --- Club B: straight-through path ---------------------------------------
-  const relaxedConfig = applyConfigPatch(defaultClubConfig(), {
-    demo: { enabled: false },
-    enrollment: {
-      batchAssignment: 'MEMBER_SELF_SELECT',
-      approval: 'AUTO_CONFIRM_ON_PAYMENT',
-      waitlistEnabled: false,
-      trialClassEnabled: true,
-      trialClassCount: 2,
-    },
-    payments: { partPaymentAllowed: false },
-    pause: { allowed: false },
-    refunds: { carryover: 'NEITHER', refundIfNeverAttended: false, cancellationNoticeDays: 7 },
-    communication: { chatEnabled: true, batchChatEnabled: true, directChatEnabled: false },
+  // Demo sessions: a few booked, and one that still needs the coach's words.
+  for (let week = 0; week < 4; week += 1) {
+    const day = addDays(TODAY, 2 + week * 7);
+    const slot = await prisma.demoSlot.create({
+      data: { clubId: strikers.id, centreId: koramangala.id, startsAt: istTime(day, 17 * 60), endsAt: istTime(day, 18 * 60), capacity: 6 },
+    });
+    for (let index = 0; week === 0 && index < 2; index += 1) {
+      const child = await family(pick([7, 10, 11]));
+      await prisma.demoBooking.create({
+        data: { clubId: strikers.id, playerProfileId: child.id, accountId: child.accountId, demoSlotId: slot.id, scheduledAt: slot.startsAt, status: 'CONFIRMED', feePaise: 20_000 },
+      });
+      await prisma.demoSlot.update({ where: { id: slot.id }, data: { bookedCount: { increment: 1 } } });
+    }
+  }
+  const tried = await family(10);
+  await prisma.demoBooking.create({
+    data: { clubId: strikers.id, playerProfileId: tried.id, accountId: tried.accountId, scheduledAt: istTime(addDays(TODAY, -1), 17 * 60), status: 'CONFIRMED', feePaise: 20_000 },
   });
 
+  console.info('Kochi Coastal Academy…');
   const coastal = await prisma.club.create({
     data: {
-      ownerAccountId: owner2.id,
+      ownerAccountId: anjali.id,
       name: 'Kochi Coastal Academy',
       slug: 'kochi-coastal-academy',
-      description: 'Join today, train tomorrow. Two free trial classes, pick your own batch.',
+      description: 'Weekday evening football by the water for ages 7 to 14. Two free classes before you decide.',
       contactEmail: 'hello@coastal.test',
+      contactPhone: anjali.phone,
       status: 'PUBLISHED',
-      publishedAt: new Date(),
-      trainingMode: 'ACADEMY',
+      publishedAt: addMonths(NOW, -5),
       setupStep: 10,
-      ratingAverage: 4.2,
-      ratingCount: 31,
-      config: serialiseClubConfig(relaxedConfig) as Prisma.InputJsonObject,
+      upiId: 'coastal@oksbi',
+      config: json(
+        applyConfigPatch(defaultClubConfig(), {
+          enrollment: { waitlistEnabled: false, trialClassEnabled: true, trialClassCount: 2 },
+          pause: { allowed: false },
+          refunds: { carryover: 'NEITHER', refundIfNeverAttended: false, cancellationNoticeDays: 7 },
+        }),
+      ),
     },
   });
-
-  const coastalCentre = await prisma.centre.create({
-    data: {
-      clubId: coastal.id,
-      name: 'Marine Drive Turf',
-      address: 'Marine Drive, Ernakulam',
-      city: 'Kochi',
-      state: 'Kerala',
-      pincode: '682031',
-      latitude: 9.9816,
-      longitude: 76.2772,
-      capacity: 40,
-      amenities: ['Floodlights', 'Cafeteria', 'Drinking water'],
-    },
+  const marine = await prisma.centre.create({
+    data: { clubId: coastal.id, name: 'Marine Drive Turf', address: 'Marine Drive, Ernakulam', city: 'Kochi', state: 'Kerala', pincode: '682031', latitude: 9.9816, longitude: 76.2772, amenities: ['Floodlights', 'Drinking water'] },
   });
+  const coachAnjali = await coachOf(anjali, coastal.id, marine.id, 'AIFF D Licence', 'Founder and head coach.');
+  const juniors = await batch({ name: 'Juniors', mode: 'ACADEMY', minAge: 7, maxAge: 10, capacity: 18, coachId: coachAnjali.id, syllabus, schedule: { create: weekly([2, 4], 16 * 60 + 30) } }, coastal.id, marine.id);
+  const teens = await batch({ name: 'Teens', mode: 'ACADEMY', minAge: 11, maxAge: 14, capacity: 18, coachId: coachAnjali.id, syllabus, schedule: { create: weekly([1, 3, 5], 17 * 60) } }, coastal.id, marine.id);
+  const juniorsMonthly = await sold({ batchId: juniors.id, tierName: 'Juniors, monthly', mode: 'ACADEMY', billingType: 'MONTHLY', pricePaise: 180_000, registrationFeePaise: 50_000 }, coastal.id);
+  const teensMonthly = await sold({ batchId: teens.id, tierName: 'Teens, monthly', mode: 'ACADEMY', billingType: 'MONTHLY', pricePaise: 210_000, registrationFeePaise: 50_000 }, coastal.id);
+  await fill(9, [8, 9], juniorsMonthly, coastal.id);
+  await fill(12, [12, 13], teensMonthly, coastal.id);
 
-  const coastalCoach = await prisma.coach.create({
-    data: {
-      clubId: coastal.id,
-      name: 'Meera Thomas',
-      qualification: 'AIFF D Licence',
-      centres: { create: { centreId: coastalCentre.id } },
-    },
-  });
-
-  const juniors = await prisma.batch.create({
-    data: {
-      clubId: coastal.id,
-      centreId: coastalCentre.id,
-      coachId: coastalCoach.id,
-      name: 'Juniors (7–10)',
-      mode: 'ACADEMY',
-      type: 'GENERAL',
-      minAge: 7,
-      maxAge: 10,
-      skillLevel: 'BEGINNER',
-      capacity: 20,
-      activeCount: 6,
-      schedule: { create: schedule([2, 4], 16 * 60 + 30) },
-    },
-  });
-
-  await prisma.package.create({
-    data: {
-      clubId: coastal.id,
-      batchId: juniors.id,
-      tierName: 'Juniors Monthly',
-      mode: 'ACADEMY',
-      billingType: 'MONTHLY',
-      pricePaise: 180_000,
-      registrationFeePaise: 50_000,
-      inclusions: ['2 sessions/week', '2 free trial classes'],
-      addOns: { create: [{ name: 'Academy jersey', pricePaise: 90_000, mandatory: false, oneTime: true }] },
-    },
-  });
-
-  console.info('Creating sessions, memberships and attendance…');
-
-  // Aarav is enrolled and active at Strikers.
-  const u12Package = await prisma.package.findFirstOrThrow({ where: { batchId: u12.id } });
-
-  const membership = await prisma.membership.create({
-    data: {
-      playerProfileId: aarav.id,
-      packageId: u12Package.id,
-      batchId: u12.id,
-      status: 'ACTIVE',
-      startDate: new Date(Date.now() - 45 * 24 * 60 * 60 * 1000),
-      totalPaise: 550_000,
-      paidPaise: 550_000,
-      isPartPayment: false,
-    },
-  });
-
-  await prisma.payment.create({
-    data: {
-      accountId: parent.id,
-      membershipId: membership.id,
-      type: 'MEMBERSHIP_FEE',
-      status: 'SUCCEEDED',
-      method: 'UPI',
-      amountPaise: 550_000,
-      idempotencyKey: 'seed-membership-aarav',
-      paidAt: new Date(Date.now() - 45 * 24 * 60 * 60 * 1000),
-      gatewayPaymentId: 'pay_seed_aarav',
-    },
-  });
-
-  // Sessions: a fortnight behind and a fortnight ahead.
-  const sessionRows: Prisma.SessionCreateManyInput[] = [];
-  for (let offset = -14; offset <= 14; offset += 1) {
-    const date = new Date();
-    date.setDate(date.getDate() + offset);
-    // Today always has a session, so the coach's screen is never empty.
-    if (offset !== 0 && ![1, 3, 5].includes(date.getDay())) continue;
-
-    const startsAt = new Date(date);
-    startsAt.setHours(16, 0, 0, 0);
-    const endsAt = new Date(startsAt);
-    endsAt.setHours(17, 30, 0, 0);
-
-    sessionRows.push({
-      batchId: u12.id,
-      centreId: strikersCentre.id,
-      coachId: coach.id,
-      startsAt,
-      endsAt,
-      status: offset < 0 ? 'COMPLETED' : 'SCHEDULED',
-      syllabusModule: offset % 2 === 0 ? 'Passing under pressure' : 'First touch and turning',
+  console.info('Training, attendance, reports and messages…');
+  const absentOften = new Set<string>();
+  for (const { id: batchId } of [u9, u12, u16, weekend, juniors, teens]) {
+    const { schedule, memberships, coachId, centreId } = await prisma.batch.findUniqueOrThrow({
+      where: { id: batchId },
+      include: { schedule: true, memberships: { where: { status: 'ACTIVE' } } },
     });
+    if (memberships[2]) absentOften.add(memberships[2].playerProfileId);
+    for (let back = 90; back >= 1; back -= 1) {
+      const day = addDays(TODAY, -back);
+      const slot = schedule.find((row) => row.dayOfWeek === weekday(day));
+      if (!slot) continue;
+      const startsAt = istTime(day, slot.startMinute);
+      const session = await prisma.session.create({
+        data: { batchId, centreId, startsAt, endsAt: istTime(day, slot.endMinute), slotStart: startsAt, status: 'COMPLETED', syllabusModule: pick(syllabus).title },
+      });
+      await prisma.attendance.createMany({
+        data: memberships
+          .filter((row) => row.startDate! <= startsAt)
+          .map((row) => {
+            const chance = absentOften.has(row.playerProfileId) && back < 25 ? 0.1 : 0.87;
+            const roll = random();
+            return {
+              sessionId: session.id,
+              playerProfileId: row.playerProfileId,
+              status: roll < chance - 0.05 ? ('PRESENT' as const) : roll < chance ? ('LATE' as const) : ('ABSENT' as const),
+              markedByCoachId: coachId,
+              markedAt: session.endsAt,
+            };
+          }),
+      });
+      if (coachId) {
+        const minutesLate = random() < 0.15 ? 5 + Math.floor(random() * 15) : 0;
+        await prisma.coachCheckIn.create({
+          data: { coachId, sessionId: session.id, checkedInAt: new Date(startsAt.getTime() + (minutesLate - 5) * 60_000), latitude: 12.9345, longitude: 77.6266, distanceFromCentreM: 20, withinGeofence: true, minutesLate },
+        });
+      }
+    }
+    await planSessions(batchId);
+    await syncBatchThread(batchId);
   }
-  await prisma.session.createMany({ data: sessionRows });
-
-  const pastSessions = await prisma.session.findMany({
-    where: { batchId: u12.id, status: 'COMPLETED' },
-    orderBy: { startsAt: 'asc' },
-  });
-
-  // Mixed attendance, with enough absences to populate the absentee list.
-  await prisma.attendance.createMany({
-    data: pastSessions.map((session, index) => ({
-      sessionId: session.id,
-      playerProfileId: aarav.id,
-      status: index % 4 === 3 ? ('ABSENT' as const) : ('PRESENT' as const),
-      source: 'COACH_TAP' as const,
-      markedByCoachId: coach.id,
-      markedAt: session.endsAt,
-      recordedAtDevice: session.startsAt,
-    })),
-  });
 
   await prisma.assessment.create({
     data: {
       playerProfileId: aarav.id,
-      coachId: coach.id,
-      period: 'QUARTERLY',
-      skillRatings: { dribbling: 4, passing: 3, shooting: 3, defending: 2, stamina: 4, attitude: 5 },
-      notes:
-        'Aarav has grown into the midfield role well. Passing range is improving; needs more confidence defending in transition.',
-      periodStart: new Date(Date.now() - 90 * 24 * 60 * 60 * 1000),
-      periodEnd: new Date(),
-      publishedAt: new Date(),
+      coachId: coachSuresh.id,
+      period: 'MONTHLY',
+      skillRatings: { Dribbling: 4, Passing: 3, Shooting: 3, 'First touch': 4, Defending: 2, Attitude: 5 },
+      notes: 'Aarav has grown into the midfield role. His passing range is improving, and he can be braver when he defends.',
+      publishedAt: new Date(NOW.getTime() - 6 * DAY_MS),
+      createdAt: new Date(NOW.getTime() - 6 * DAY_MS),
     },
   });
-
-  // Batch group chat.
-  const thread = await prisma.chatThread.create({
-    data: {
-      clubId: strikers.id,
-      batchId: u12.id,
-      type: 'BATCH_GROUP',
-      title: 'U-12 Development',
-      participants: {
-        create: [
-          { accountId: coachAccount.id, role: 'coach' },
-          { accountId: parent.id, role: 'member' },
-          { accountId: owner.id, role: 'owner' },
-        ],
-      },
-    },
-  });
-
+  const thread = await prisma.chatThread.findUniqueOrThrow({ where: { batchId: u12.id } });
   await prisma.chatMessage.createMany({
     data: [
-      {
-        threadId: thread.id,
-        senderAccountId: coachAccount.id,
-        body: 'Reminder: Friday’s session moves to 4:30pm because of the ground booking.',
-        createdAt: new Date(Date.now() - 3 * 60 * 60 * 1000),
-      },
-      {
-        threadId: thread.id,
-        senderAccountId: parent.id,
-        body: 'Noted, thank you coach.',
-        createdAt: new Date(Date.now() - 2 * 60 * 60 * 1000),
-      },
+      { threadId: thread.id, senderAccountId: suresh.id, body: 'Please send a full water bottle on Monday. We will use the far pitch.', createdAt: new Date(NOW.getTime() - 5 * 3_600_000) },
+      { threadId: thread.id, senderAccountId: priya.id, body: 'Noted, thank you coach.', createdAt: new Date(NOW.getTime() - 4 * 3_600_000) },
     ],
   });
 
-  console.info('Creating a venue…');
-
-  const venue = await prisma.venue.create({
+  console.info('Greenfield Turf Arena…');
+  const greenfield = await prisma.venue.create({
     data: {
-      ownerAccountId: venueOwner.id,
+      ownerAccountId: faizal.id,
       name: 'Greenfield Turf Arena',
-      description: 'Two 5-a-side pitches and one 7-a-side, floodlit until midnight.',
-      address: 'HSR Layout Sector 2',
+      description: 'Floodlit 5-a-side pitch with parking and showers. The gate is next to the petrol pump.',
+      address: 'Sector 2, HSR Layout',
       city: 'Bengaluru',
       state: 'Karnataka',
+      pincode: '560102',
       latitude: 12.9121,
       longitude: 77.6446,
-      surface: 'ARTIFICIAL_TURF',
       sizeLabel: '5-a-side',
       amenities: ['Floodlights', 'Parking', 'Showers'],
       hourlyRatePaise: 150_000,
       status: 'PUBLISHED',
-      availability: {
-        create: [0, 1, 2, 3, 4, 5, 6].map((dayOfWeek) => ({
-          dayOfWeek,
-          startMinute: 6 * 60,
-          endMinute: 23 * 60,
-        })),
-      },
+      upiId: 'greenfield@okaxis',
+      availability: { create: weekly([0, 1, 2, 3, 4, 5, 6], 6 * 60, 17 * 60) },
     },
   });
+  for (let offset = -20; offset <= 6; offset += 1) {
+    for (const hour of [18, 20, 21]) {
+      if (random() < 0.45) continue;
+      const startsAt = istTime(addDays(TODAY, offset), hour * 60);
+      const past = startsAt < NOW;
+      const booking = await prisma.booking.create({
+        data: {
+          venueId: greenfield.id,
+          bookedByAccountId: random() < 0.3 ? arjun.id : faizal.id,
+          customerName: `${pick(ADULTS)} ${pick(SURNAMES)}`,
+          customerPhone: `+91${nextPhone++}`,
+          startsAt,
+          endsAt: new Date(startsAt.getTime() + 3_600_000),
+          status: past ? 'COMPLETED' : 'CONFIRMED',
+          confirmedAt: new Date(startsAt.getTime() - 2 * DAY_MS),
+          amountPaise: 150_000,
+          payoutPaise: 150_000,
+        },
+      });
+      if (!past) continue;
+      await prisma.payment.create({
+        data: { accountId: booking.bookedByAccountId, venueId: greenfield.id, bookingId: booking.id, type: 'TURF_BOOKING', status: 'SUCCEEDED', method: pick(['UPI', 'CASH'] as const), amountPaise: 150_000, idempotencyKey: `sample:${booking.id}`, paidAt: startsAt, createdAt: startsAt },
+      });
+    }
+  }
+
+  // What families thought, and the average the listing shows.
+  const clubReview = (clubId: string, accountId: string, rating: number, comment: string) =>
+    prisma.review.create({ data: { clubId, accountId, rating, comment } });
+  await clubReview(strikers.id, priya.id, 5, 'Patient coaches, and we always know when training changes.');
+  await clubReview(strikers.id, arjun.id, 4, 'Good level at the weekend sessions.');
+  await prisma.club.update({ where: { id: strikers.id }, data: { ratingAverage: 4.5, ratingCount: 2 } });
+  await prisma.review.create({ data: { venueId: greenfield.id, accountId: arjun.id, rating: 4, comment: 'Lights are good, parking fills up by seven.' } });
+  await prisma.venue.update({ where: { id: greenfield.id }, data: { ratingAverage: 4, ratingCount: 1 } });
 
   console.info(`
-Seed complete.
+Done. Every account uses ${process.env.SEED_PASSWORD ? 'the SEED_PASSWORD you set' : `the password ${PASSWORD}`}.
 
-  Password for every seeded account: ${process.env.SEED_PASSWORD ? 'the SEED_PASSWORD you set' : PASSWORD}
-
-  Club owner (gated club)     +919800000001  Bengaluru Strikers FC
-  Club owner (open club)      +919800000002  Kochi Coastal Academy
-  Coach                       +919800000003  Suresh Kumar
-  Parent (2 children)         +919800000010  Priya Sharma
-  Adult player                +919800000011  Arjun Das
-  Venue owner                 +919800000020  Faizal Rahman
-  Platform admin              +919800000099
-
-  Deliberate test cases:
-    • ${aarav.fullName} has consent on file and an ACTIVE membership.
-    • ${diya.fullName} has NO consent — enrollment stops at CONSENT_REQUIRED.
-    • ${arjunProfile.fullName} is an adult — the consent gate is skipped entirely.
-    • "U-16 Elite Squad" is FULL (18/18) — enrollment goes to OFFER_WAITLIST.
-    • Strikers requires a demo, coach placement and approval; Coastal requires none.
-    • Venue "${venue.name}" is published for the Build 2 booking work.
+  Owner of Bengaluru Strikers FC   +919800000001
+  Owner of Kochi Coastal Academy   +919800000002
+  Coaches                          +919800000003, +919800000004
+  Parent with two children         +919800000010
+  Adult player                     +919800000011
+  Turf owner                       +919800000020
+  Kyros support                    +919800000099
 `);
 }
 
 main()
   .catch((error) => {
     console.error(error);
-    process.exit(1);
+    process.exitCode = 1;
   })
-  .finally(async () => {
-    await prisma.$disconnect();
-  });
+  .finally(() => prisma.$disconnect());

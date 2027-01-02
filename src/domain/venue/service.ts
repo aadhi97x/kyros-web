@@ -12,7 +12,7 @@ import type { Booking, Prisma } from '@prisma/client';
 import { prisma } from '@/lib/db';
 import { ApiError } from '@/lib/api/errors';
 import { audit, type AuditContext } from '@/lib/audit';
-import { fileUrl } from '@/lib/files';
+import { deleteStored, fileUrl, storeImage } from '@/lib/files';
 import { addDays, DAY_MS, istDay, istMinuteOfDay, showDateTime, weekday } from '@/lib/ist';
 import { notify } from '@/lib/notify';
 import { assertVenueOwner } from '@/lib/auth/rbac';
@@ -116,6 +116,31 @@ const recordVenueChange = (
     metadata,
     context,
   });
+
+const MAX_PHOTOS = 8;
+
+export async function addVenuePhoto(
+  actor: Actor,
+  venueId: string,
+  bytes: Uint8Array<ArrayBuffer>,
+): Promise<void> {
+  assertVenueOwner(actor, venueId);
+  const { photos } = await prisma.venue.findUniqueOrThrow({ where: { id: venueId } });
+  if (photos.length >= MAX_PHOTOS) throw ApiError.badRequest(`You can show up to ${MAX_PHOTOS} photos.`);
+  const photo = await storeImage(actor.accountId, 'VENUE_PHOTO', bytes);
+  await prisma.venue.update({ where: { id: venueId }, data: { photos: { push: photo } } });
+}
+
+export async function removeVenuePhoto(actor: Actor, venueId: string, photo: string): Promise<void> {
+  assertVenueOwner(actor, venueId);
+  const { photos } = await prisma.venue.findUniqueOrThrow({ where: { id: venueId } });
+  if (!photos.includes(photo)) return;
+  await prisma.venue.update({
+    where: { id: venueId },
+    data: { photos: photos.filter((value) => value !== photo) },
+  });
+  await deleteStored(photo);
+}
 
 export async function setVenueListed(actor: Actor, venueId: string, listed: boolean): Promise<void> {
   assertVenueOwner(actor, venueId);

@@ -297,7 +297,7 @@ async function mustBeOurs(
 // Coaches
 // ---------------------------------------------------------------------------
 
-const weeklySlot = z
+export const weeklySlot = z
   .object({
     dayOfWeek: z.number().int().min(0).max(6),
     startMinute: z.number().int().min(0).max(1439),

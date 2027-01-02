@@ -135,3 +135,7 @@ temp/
 scratch/
 .local/
 TODO.local.md
+
+# The app, built for the browser by kyros-app
+public/app/
+public/kyros.apk

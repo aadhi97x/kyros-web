@@ -387,3 +387,45 @@ export async function clubDetail(clubId: string) {
     callToAction: primaryCallToAction(config),
   };
 }
+
+/** Clubs for the public directory, a page at a time. */
+export async function listClubs(q: string | undefined, page: number, perPage = 24) {
+  const contains = { contains: q, mode: 'insensitive' } as const;
+  const where: Prisma.ClubWhereInput = {
+    status: 'PUBLISHED',
+    ...(q
+      ? { OR: [{ name: contains }, { centres: { some: { isActive: true, OR: [{ city: contains }, { address: contains }] } } }] }
+      : {}),
+  };
+  const [clubs, total] = await Promise.all([
+    prisma.club.findMany({
+      where,
+      orderBy: [{ ratingAverage: 'desc' }, { publishedAt: 'asc' }],
+      skip: (page - 1) * perPage,
+      take: perPage,
+      include: {
+        centres: { where: { isActive: true }, select: { name: true, city: true } },
+        batches: { where: { isActive: true }, select: { minAge: true, maxAge: true } },
+        packages: { where: { isActive: true }, orderBy: { pricePaise: 'asc' }, take: 1 },
+      },
+    }),
+    prisma.club.count({ where }),
+  ]);
+  return {
+    total,
+    clubs: clubs.map((club) => ({
+      id: club.id,
+      slug: club.slug,
+      name: club.name,
+      logoUrl: fileUrl(club.logoUrl),
+      cities: [...new Set(club.centres.map((centre) => centre.city))],
+      ages:
+        club.batches.length > 0
+          ? [Math.min(...club.batches.map((b) => b.minAge)), Math.max(...club.batches.map((b) => b.maxAge))]
+          : null,
+      from: club.packages[0] ? { paise: club.packages[0].pricePaise, billingType: club.packages[0].billingType } : null,
+      rating: club.ratingAverage,
+      ratingCount: club.ratingCount,
+    })),
+  };
+}

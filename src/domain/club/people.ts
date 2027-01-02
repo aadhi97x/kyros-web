@@ -97,6 +97,12 @@ export async function playerForStaff(actor: Actor, clubId: string, playerId: str
     where: { id: playerId, ...mine },
     include: {
       account: { select: { id: true, name: true, phone: true, email: true } },
+      _count: {
+        select: {
+          trials: { where: { batch: { clubId }, status: 'BOOKED', session: { endsAt: { gt: new Date() } } } },
+          demoBookings: { where: { clubId, status: 'CONFIRMED' } },
+        },
+      },
       memberships: {
         where: { batch: { clubId } },
         orderBy: { createdAt: 'desc' },
@@ -122,6 +128,15 @@ export async function playerForStaff(actor: Actor, clubId: string, playerId: str
     playersConsentingTo(PHOTO_SCOPE, [playerId]),
     playersConsentingTo('COACH_ASSESSMENTS', [playerId]),
   ]);
+  // Agreed to for as long as the player trains here, and no longer.
+  const here =
+    player.memberships.some((row) => !['CANCELLED', 'EXPIRED'].includes(row.status)) ||
+    player._count.trials + player._count.demoBookings > 0;
+  if (!here) {
+    medical.clear();
+    photo.clear();
+    assess.clear();
+  }
   return {
     id: player.id,
     fullName: player.fullName,

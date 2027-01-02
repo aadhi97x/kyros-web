@@ -16,6 +16,8 @@ import { getConsentStatus } from '../consent/service';
 import { notify } from '@/lib/notify';
 import { ageInYearsOn } from '../player/age';
 import { activateIfPaid, claimBatchPlace, HOLDING, promotedSince, releaseBatchPlace } from '../membership/places';
+import { assertClubOwner } from '@/lib/auth/rbac';
+import type { Actor } from '@/lib/auth/session';
 import { syncBatchThread } from '../chat/service';
 import { refundLater, returnWalletCredit } from '../money/payments';
 import { buildInstalmentPlan, assertPlanBalances, priceEnrollment } from '../money/pricing';
@@ -684,6 +686,74 @@ export async function requestPlacement(params: {
   });
 }
 
+/** The club chooses the batch. The family then joins it from the app. */
+export async function placePlayer(
+  actor: Actor,
+  requestId: string,
+  input: { batchId: string; packageId?: string },
+  context?: AuditContext,
+): Promise<void> {
+  const request = await prisma.placementRequest.findUnique({
+    where: { id: requestId },
+    include: { playerProfile: { select: { id: true, accountId: true, fullName: true } } },
+  });
+  if (!request) throw ApiError.notFound('Request');
+  assertClubOwner(actor, request.clubId);
+  const batch = await prisma.batch.findFirst({
+    where: { id: input.batchId, clubId: request.clubId, isActive: true },
+  });
+  if (!batch) throw ApiError.badRequest('Choose one of this club’s batches.');
+  if (input.packageId) {
+    const pkg = await prisma.package.findFirst({
+      where: {
+        id: input.packageId,
+        clubId: request.clubId,
+        isActive: true,
+        mode: batch.mode,
+        OR: [{ batchId: null }, { batchId: batch.id }],
+      },
+    });
+    if (!pkg) throw ApiError.badRequest(`That package is not for ${batch.name}.`);
+  }
+  await prisma.placementRequest.update({
+    where: { id: requestId },
+    data: { batchId: batch.id, packageId: input.packageId ?? null, placedAt: new Date() },
+  });
+  await notify({
+    accountId: request.playerProfile.accountId,
+    playerProfileId: request.playerProfile.id,
+    type: 'ENROLLMENT_APPROVED',
+    title: 'Your batch is ready',
+    body: `${request.playerProfile.fullName} can join ${batch.name}. Open the club to finish.`,
+    data: { clubId: request.clubId, batchId: batch.id, playerId: request.playerProfile.id },
+  });
+  await audit({
+    action: 'player.placed',
+    entityType: 'PlayerProfile',
+    entityId: request.playerProfile.id,
+    actorAccountId: actor.accountId,
+    metadata: { clubId: request.clubId, batchId: batch.id },
+    context,
+  });
+}
+
+export async function removeFromWaitlist(actor: Actor, entryId: string): Promise<void> {
+  const entry = await prisma.waitlistEntry.findUnique({
+    where: { id: entryId },
+    include: { batch: { select: { clubId: true } } },
+  });
+  if (!entry) throw ApiError.notFound('Waitlist entry');
+  assertClubOwner(actor, entry.batch.clubId);
+  await prisma.waitlistEntry.update({ where: { id: entryId }, data: { removedAt: new Date() } });
+  await audit({
+    action: 'waitlist.removed',
+    entityType: 'WaitlistEntry',
+    entityId: entryId,
+    actorAccountId: actor.accountId,
+  });
+  await offerFreePlaces(entry.batchId);
+}
+
 /** Books a trial class for a player who has one left. */
 export async function bookTrial(params: {
   playerProfileId: string;
@@ -727,8 +797,22 @@ export async function bookTrial(params: {
   return { trialId: trial.id, startsAt: session.startsAt };
 }
 
-/** Owner/coach decision when the club gates enrollment on approval. */
-export async function decideApproval(params: {
+/** The owner's yes or no to a player who wants to join. */
+export async function answerApplication(
+  actor: Actor,
+  input: { membershipId: string; approve: boolean; reason?: string },
+  context?: AuditContext,
+) {
+  const membership = await prisma.membership.findUnique({
+    where: { id: input.membershipId },
+    select: { batch: { select: { clubId: true } } },
+  });
+  if (!membership) throw ApiError.notFound('Membership');
+  assertClubOwner(actor, membership.batch.clubId);
+  return decideApproval({ ...input, actorAccountId: actor.accountId, context });
+}
+
+async function decideApproval(params: {
   membershipId: string;
   approve: boolean;
   actorAccountId: string;

@@ -33,13 +33,14 @@ type AuthedHandler<P> = (context: AuthedRouteContext<P>) => Promise<NextResponse
 /** Next 15 passes params as a promise. */
 type NextRouteArgs<P> = { params: Promise<P> };
 
-function translate(error: unknown): NextResponse {
+/** What to tell people about an error, in the API and on the site alike. */
+export function describeError(error: unknown): ApiError {
   if (error instanceof ApiError) {
-    return fail(error.code, error.message, error.details);
+    return error;
   }
 
   if (error instanceof ZodError) {
-    return fail('VALIDATION_FAILED', 'Some of the values sent were not valid.', {
+    return new ApiError('VALIDATION_FAILED', 'Some of the values sent were not valid.', {
       fields: Object.fromEntries(
         error.issues.map((issue) => [issue.path.join('.') || '_', issue.message]),
       ),
@@ -47,18 +48,18 @@ function translate(error: unknown): NextResponse {
   }
 
   if (error instanceof ClubConfigError) {
-    return fail('CONFIG_INVALID', error.message, { fields: error.toFieldErrors() });
+    return new ApiError('CONFIG_INVALID', error.message, { fields: error.toFieldErrors() });
   }
 
   if (error instanceof EnrollmentTransitionError) {
-    return fail('ENROLLMENT_STEP_INVALID', error.message, {
+    return new ApiError('ENROLLMENT_STEP_INVALID', error.message, {
       step: error.decision.step,
       allowed: error.decision.availableActions,
     });
   }
 
   if (error instanceof VerificationError) {
-    return fail('CONSENT_REQUIRED', error.message, { method: error.method });
+    return new ApiError('CONSENT_REQUIRED', error.message, { method: error.method });
   }
 
   if (error instanceof Prisma.PrismaClientKnownRequestError) {
@@ -67,21 +68,26 @@ function translate(error: unknown): NextResponse {
     if (error.code === 'P2002') {
       const target = error.meta?.target;
       const fields = Array.isArray(target) ? target : [String(target ?? 'value')];
-      return fail('CONFLICT', `That ${fields.join(' and ')} is already in use.`, { fields });
+      return new ApiError('CONFLICT', `That ${fields.join(' and ')} is already in use.`, { fields });
     }
     if (error.code === 'P2025') {
-      return fail('NOT_FOUND', 'That record no longer exists.');
+      return new ApiError('NOT_FOUND', 'That record no longer exists.');
     }
     if (error.code === 'P2003') {
-      return fail('BAD_REQUEST', 'That references something which does not exist.');
+      return new ApiError('BAD_REQUEST', 'That references something which does not exist.');
     }
   }
 
   // Unknown: log the detail server-side, tell the client nothing useful to an
   // attacker.
   console.error('[api] unhandled error', error);
-  return fail('INTERNAL', 'Something went wrong on our end.');
+  return new ApiError('INTERNAL', 'Something went wrong on our end.');
 }
+
+const translate = (error: unknown): NextResponse => {
+  const { code, message, details } = describeError(error);
+  return fail(code, message, details);
+};
 
 /** Public route — no authentication required. */
 export function route<P = Record<string, string>>(handler: Handler<P>) {
