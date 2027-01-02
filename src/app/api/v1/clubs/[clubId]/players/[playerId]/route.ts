@@ -14,6 +14,7 @@ export const GET = authedRoute<Params>(async ({ actor, params }) => {
   );
   return ok({
     ...player,
+    parentId: account.id,
     parentName: account.name,
     parentPhone: account.phone,
     batches: memberships

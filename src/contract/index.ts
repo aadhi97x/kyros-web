@@ -941,6 +941,8 @@ export const staffPlayerSchema = z.object({
   medicalShared: z.boolean(),
   /** False when the parent has not agreed to ratings and reports. */
   mayAssess: z.boolean(),
+  /** For opening a private conversation with the family. */
+  parentId: id,
   parentName: z.string(),
   parentPhone: z.string(),
   batches: z.array(named.extend({ status: z.string() })),

@@ -79,6 +79,6 @@ export function showSchedule(
     byTime.set(time, [...(byTime.get(time) ?? []), slot.dayOfWeek]);
   }
   return [...byTime]
-    .map(([time, days]) => `${days.sort((a, b) => a - b).map((d) => WEEKDAYS[d]).join(', ')} · ${time}`)
+    .map(([time, days]) => `${days.sort((a, b) => ((a + 6) % 7) - ((b + 6) % 7)).map((d) => WEEKDAYS[d]).join(', ')} · ${time}`)
     .join('; ');
 }
