@@ -7,12 +7,17 @@
  * honest under concurrency.
  */
 
+import type { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/db';
 import { ApiError } from '@/lib/api/errors';
 import { audit, type AuditContext } from '@/lib/audit';
 import { parseClubConfig } from '../config/engine';
 import { getConsentStatus } from '../consent/service';
+import { notify } from '@/lib/notify';
 import { ageInYearsOn } from '../player/age';
+import { activateIfPaid, claimBatchPlace, HOLDING, promotedSince, releaseBatchPlace } from '../membership/places';
+import { syncBatchThread } from '../chat/service';
+import { refundLater, returnWalletCredit } from '../money/payments';
 import { buildInstalmentPlan, assertPlanBalances, priceEnrollment } from '../money/pricing';
 import {
   assertActionAllowed,
@@ -21,24 +26,6 @@ import {
   type EnrollmentContext,
   type EnrollmentDecision,
 } from './state-machine';
-
-/** Minimal transactional client surface — lets helpers run inside a `$transaction`. */
-type TxClient = Pick<typeof prisma, '$executeRaw'>;
-
-/**
- * Return a claimed place to a batch.
- *
- * Floored at zero: a double release (a cancellation racing an expiry sweep,
- * say) must not drive the counter negative and silently oversell the batch
- * forever after.
- */
-export async function releaseBatchPlace(tx: TxClient, batchId: string): Promise<void> {
-  await tx.$executeRaw`
-    UPDATE "batches"
-       SET "activeCount" = GREATEST("activeCount" - 1, 0)
-     WHERE "id" = ${batchId}
-  `;
-}
 
 export interface EnrollmentIntentInput {
   playerProfileId: string;
@@ -84,12 +71,35 @@ export async function buildEnrollmentContext(
     },
     orderBy: { createdAt: 'desc' },
     include: {
-      instalments: { select: { id: true, paidAt: true } },
+      instalments: { where: { kind: 'INSTALMENT' }, select: { id: true, paidAt: true } },
       package: { select: { id: true, batchId: true } },
     },
   });
 
-  const batchId = input.batchId ?? existingMembership?.batchId ?? null;
+  const demo = await prisma.demoBooking.findFirst({
+    where: { playerProfileId: profile.id, clubId: club.id },
+    orderBy: { createdAt: 'desc' },
+    select: {
+      status: true,
+      feedbackRecordedAt: true,
+      recommendedBatchId: true,
+      recommendedPackageId: true,
+      reviewedAt: true,
+    },
+  });
+
+  const placement = await prisma.placementRequest.findUnique({
+    where: { clubId_playerProfileId: { clubId: club.id, playerProfileId: profile.id } },
+  });
+
+  // Where the club places players, only its choice counts, whatever was sent.
+  const assigned = {
+    batchId: placement?.batchId ?? demo?.recommendedBatchId ?? null,
+    packageId: placement?.packageId ?? demo?.recommendedPackageId ?? null,
+  };
+  const clubPlaces = config.enrollment.batchAssignment === 'COACH_ASSIGNED';
+  const batchId =
+    existingMembership?.batchId ?? (clubPlaces ? assigned.batchId : (input.batchId ?? null));
 
   const batch = batchId
     ? await prisma.batch.findUnique({
@@ -97,12 +107,16 @@ export async function buildEnrollmentContext(
         select: {
           id: true,
           clubId: true,
+          mode: true,
           capacity: true,
           activeCount: true,
           minAge: true,
           maxAge: true,
           isActive: true,
-          _count: { select: { waitlist: { where: { removedAt: null, promotedAt: null } } } },
+          waitlist: {
+            where: { removedAt: null },
+            select: { playerProfileId: true, promotedAt: true },
+          },
         },
       })
     : null;
@@ -114,7 +128,10 @@ export async function buildEnrollmentContext(
     throw ApiError.badRequest('That batch is no longer taking members.');
   }
 
-  const packageId = input.packageId ?? existingMembership?.packageId ?? null;
+  const packageId =
+    existingMembership?.packageId ??
+    input.packageId ??
+    (batchId === assigned.batchId ? assigned.packageId : null);
   const packageRow = packageId
     ? await prisma.package.findUnique({
         where: { id: packageId },
@@ -125,18 +142,30 @@ export async function buildEnrollmentContext(
   if (packageRow && packageRow.clubId !== club.id) {
     throw ApiError.badRequest('That package belongs to a different club.');
   }
+  if (packageRow && batch && packageRow.batchId && packageRow.batchId !== batch.id) {
+    throw ApiError.badRequest('That package is for a different batch.');
+  }
 
-  const demo = await prisma.demoBooking.findFirst({
-    where: { playerProfileId: profile.id, clubId: club.id },
-    orderBy: { createdAt: 'desc' },
-    select: {
-      status: true,
-      feedbackRecordedAt: true,
-      recommendedBatchId: true,
-      recommendedPackageId: true,
-      updatedAt: true,
-    },
-  });
+  // Places that are free for this player: their own does not count against them,
+  // and one kept for somebody from the waitlist does.
+  const since = promotedSince();
+  const holdsPlace =
+    existingMembership?.batchId === batch?.id &&
+    (HOLDING as readonly string[]).includes(existingMembership?.status ?? '');
+  const keptForOthers =
+    batch?.waitlist.filter(
+      (entry) =>
+        entry.playerProfileId !== profile.id && entry.promotedAt !== null && entry.promotedAt > since,
+    ).length ?? 0;
+  const trialsUsed = batch
+    ? await prisma.trialClass.count({
+        where: {
+          playerProfileId: profile.id,
+          batch: { clubId: club.id },
+          status: { not: 'CANCELLED' },
+        },
+      })
+    : 0;
 
   const waitlistEntry = batch
     ? await prisma.waitlistEntry.findUnique({
@@ -159,11 +188,12 @@ export async function buildEnrollmentContext(
     batch: batch
       ? {
           id: batch.id,
-          capacity: batch.capacity,
-          activeCount: batch.activeCount,
+          // Single-session batches are limited per session, not by membership.
+          capacity: batch.mode === 'CREDITS' ? Number.MAX_SAFE_INTEGER : batch.capacity,
+          activeCount: batch.activeCount + keptForOthers - (holdsPlace ? 1 : 0),
           minAge: batch.minAge,
           maxAge: batch.maxAge,
-          waitlistSize: batch._count.waitlist,
+          waitlistSize: batch.waitlist.filter((entry) => entry.promotedAt === null).length,
         }
       : null,
     package: packageRow
@@ -173,9 +203,7 @@ export async function buildEnrollmentContext(
       ? {
           status: demo.status,
           feedbackRecorded: demo.feedbackRecordedAt !== null,
-          // The member acknowledges the post-demo screen by proceeding; we
-          // record that on the membership intent rather than the demo row.
-          reviewAcknowledged: existingMembership !== null || input.batchId != null,
+          reviewAcknowledged: demo.reviewedAt !== null || existingMembership !== null,
           recommendedBatchId: demo.recommendedBatchId,
           recommendedPackageId: demo.recommendedPackageId,
         }
@@ -188,8 +216,9 @@ export async function buildEnrollmentContext(
           outstandingInstalments,
         }
       : null,
-    onWaitlist: waitlistEntry !== null && waitlistEntry.removedAt === null && waitlistEntry.promotedAt === null,
-    trialUsed: false,
+    onWaitlist: waitlistEntry !== null && waitlistEntry.removedAt === null,
+    trialUsed: trialsUsed >= config.enrollment.trialClassCount,
+    placementRequested: placement !== null,
     approval:
       existingMembership?.status === 'PENDING_APPROVAL'
         ? 'PENDING'
@@ -197,6 +226,62 @@ export async function buildEnrollmentContext(
           ? 'APPROVED'
           : null,
     waitlistDeclined: false,
+  };
+}
+
+/**
+ * What the app needs beside the step: what was chosen for the player, and the
+ * membership to carry on paying for.
+ */
+export async function enrollmentState(input: EnrollmentIntentInput) {
+  const context = await buildEnrollmentContext(input);
+  const decision = resolveEnrollmentStep(context);
+  const membership = await prisma.membership.findFirst({
+    where: {
+      playerProfileId: input.playerProfileId,
+      batch: { clubId: input.clubId },
+      status: { in: ['PENDING_PAYMENT', 'PENDING_APPROVAL', 'ACTIVE', 'PAUSED'] },
+    },
+    orderBy: { createdAt: 'desc' },
+    select: { id: true },
+  });
+  const demo = await prisma.demoBooking.findFirst({
+    where: { playerProfileId: input.playerProfileId, clubId: input.clubId },
+    orderBy: { createdAt: 'desc' },
+    select: {
+      id: true,
+      status: true,
+      scheduledAt: true,
+      coachFeedback: true,
+      skillRatings: true,
+      recommendedBatchId: true,
+      recommendedPackageId: true,
+      feePaise: true,
+      coach: { select: { name: true } },
+      payments: { where: { status: { in: ['SUCCEEDED', 'PENDING'] } }, select: { status: true } },
+    },
+  });
+  return {
+    config: context.config,
+    decision,
+    batchId: context.batch?.id ?? null,
+    packageId: context.package?.id ?? null,
+    membershipId: membership?.id ?? null,
+    demo: demo && {
+      id: demo.id,
+      status: demo.status,
+      scheduledAt: demo.scheduledAt,
+      coachFeedback: demo.coachFeedback,
+      skillRatings: (demo.skillRatings ?? null) as Record<string, number> | null,
+      recommendedBatchId: demo.recommendedBatchId,
+      recommendedPackageId: demo.recommendedPackageId,
+      feePaise: demo.feePaise,
+      feeStatus:
+        demo.feePaise === 0
+          ? ('NONE' as const)
+          : ((demo.payments[0]?.status as 'SUCCEEDED' | 'PENDING' | undefined) ?? ('OWED' as const)),
+      coachName: demo.coach?.name ?? null,
+    },
   };
 }
 
@@ -240,6 +325,9 @@ export async function createEnrollment(
   const context = await buildEnrollmentContext(input);
   const action: EnrollmentAction = input.usePartPayment ? 'PAY_INSTALMENT' : 'PAY_FULL';
   assertActionAllowed(context, action);
+  if (context.batch?.id !== input.batchId) {
+    throw ApiError.badRequest('The club has chosen a different batch for this player.');
+  }
 
   const [packageRow, account, priorRegistration] = await Promise.all([
     prisma.package.findUniqueOrThrow({
@@ -252,9 +340,9 @@ export async function createEnrollment(
     }),
     prisma.membership.findFirst({
       where: {
-        playerProfile: { accountId: input.accountId },
+        playerProfileId: input.playerProfileId,
         batch: { clubId: input.clubId },
-        status: { notIn: ['CANCELLED'] },
+        paidPaise: { gt: 0 },
       },
       select: { id: true },
     }),
@@ -280,7 +368,11 @@ export async function createEnrollment(
     applyCredit: input.applyWalletCredit,
   });
 
-  const usePartPayment = input.usePartPayment && context.config.payments.partPaymentAllowed;
+  const usePartPayment =
+    input.usePartPayment &&
+    context.config.payments.partPaymentAllowed &&
+    packageRow.partPaymentAllowed &&
+    breakdown.totalPaise > 0;
   const plan = buildInstalmentPlan({
     totalPaise: breakdown.totalPaise,
     config: usePartPayment
@@ -294,27 +386,17 @@ export async function createEnrollment(
     context.config.enrollment.approval === 'REQUIRED' ? 'PENDING_APPROVAL' : 'PENDING_PAYMENT';
 
   const membership = await prisma.$transaction(async (tx) => {
-    // Atomic capacity claim.
-    //
-    // A SELECT-then-check inside a transaction is NOT sufficient at READ
-    // COMMITTED: two concurrent checkouts both read activeCount = 19 against a
-    // capacity of 20 and both proceed. A single conditional UPDATE pushes the
-    // comparison into the database, where row locking makes it serial — the
-    // loser matches zero rows and is turned away.
-    //
-    // `activeCount` therefore counts CLAIMED places, not merely active ones.
-    // It is incremented here and released by `releaseBatchPlace` whenever the
-    // membership is cancelled or expires.
-    const claimed = await tx.$executeRaw`
-      UPDATE "batches"
-         SET "activeCount" = "activeCount" + 1
-       WHERE "id" = ${input.batchId}
-         AND "activeCount" < "capacity"
-    `;
-
-    if (claimed === 0) {
-      throw new ApiError('BATCH_AT_CAPACITY', 'That batch filled up while you were checking out.');
-    }
+    // One player, one open membership in a batch, even for two taps at once.
+    await tx.$queryRaw`SELECT "id" FROM "player_profiles" WHERE "id" = ${input.playerProfileId} FOR UPDATE`;
+    const open = await tx.membership.count({
+      where: {
+        playerProfileId: input.playerProfileId,
+        batchId: input.batchId,
+        status: { in: [...HOLDING] },
+      },
+    });
+    if (open > 0) throw ApiError.conflict('This player has already joined that batch.');
+    await claimBatchPlace(tx, input.batchId, input.playerProfileId);
 
     const created = await tx.membership.create({
       data: {
@@ -338,6 +420,9 @@ export async function createEnrollment(
             sequence: entry.sequence,
             amountPaise: entry.amountPaise,
             dueDate: entry.dueDate,
+            label: plan.entries.length > 1 ? `Instalment ${entry.sequence}` : packageRow.tierName,
+            // Nothing to collect, for example when wallet credit covers it all.
+            paidAt: entry.amountPaise === 0 ? new Date() : null,
           })),
         },
       },
@@ -365,8 +450,19 @@ export async function createEnrollment(
       });
     }
 
-    return created;
+    await tx.waitlistEntry.updateMany({
+      where: {
+        batchId: input.batchId,
+        playerProfileId: input.playerProfileId,
+        removedAt: null,
+      },
+      data: { removedAt: new Date() },
+    });
+    await activateIfPaid(tx, created.id);
+    return tx.membership.findUniqueOrThrow({ where: { id: created.id } });
   });
+  if (membership.status === 'ACTIVE') await syncBatchThread(membership.batchId);
+  if (membership.status === 'PENDING_APPROVAL') await tellOwnerAboutRequest(input);
 
   await audit({
     action: 'membership.created',
@@ -393,6 +489,23 @@ export async function createEnrollment(
   };
 }
 
+async function tellOwnerAboutRequest({ clubId, playerProfileId }: EnrollmentIntentInput) {
+  const [club, player] = await Promise.all([
+    prisma.club.findUniqueOrThrow({ where: { id: clubId }, select: { ownerAccountId: true } }),
+    prisma.playerProfile.findUniqueOrThrow({
+      where: { id: playerProfileId },
+      select: { fullName: true },
+    }),
+  ]);
+  await notify({
+    accountId: club.ownerAccountId,
+    type: 'GENERIC',
+    title: 'A new player wants to join',
+    body: `${player.fullName} is waiting for your approval.`,
+    data: { clubId },
+  });
+}
+
 /** Spec 2.7 / 3.7: join the queue when the batch is full. */
 export async function joinWaitlist(params: {
   playerProfileId: string;
@@ -410,6 +523,8 @@ export async function joinWaitlist(params: {
   assertActionAllowed(context, 'JOIN_WAITLIST');
 
   const entry = await prisma.$transaction(async (tx) => {
+    // Two people joining at once must not get the same position.
+    await tx.$queryRaw`SELECT "id" FROM "batches" WHERE "id" = ${params.batchId} FOR UPDATE`;
     const last = await tx.waitlistEntry.findFirst({
       where: { batchId: params.batchId, removedAt: null },
       orderBy: { position: 'desc' },
@@ -429,7 +544,12 @@ export async function joinWaitlist(params: {
         packageId: params.packageId,
         position: (last?.position ?? 0) + 1,
       },
-      update: { removedAt: null, promotedAt: null },
+      update: {
+        removedAt: null,
+        promotedAt: null,
+        position: (last?.position ?? 0) + 1,
+        packageId: params.packageId,
+      },
     });
   });
 
@@ -446,45 +566,39 @@ export async function joinWaitlist(params: {
 }
 
 /**
- * Spec 3.7: "promote to active when a slot frees". Called by the owner, and by
- * the cancellation path when a place opens up.
+ * Tells somebody on the waitlist that a place is theirs for the next two days.
+ * The place is kept for them until then.
  */
 export async function promoteFromWaitlist(params: {
   waitlistEntryId: string;
-  actorAccountId: string;
+  actorAccountId?: string;
   context?: AuditContext;
-}): Promise<{ notifiedAccountId: string }> {
-  const entry = await prisma.waitlistEntry.findUnique({
-    where: { id: params.waitlistEntryId },
-    include: {
-      batch: { select: { id: true, capacity: true, activeCount: true, clubId: true, name: true } },
-      playerProfile: { select: { id: true, accountId: true, fullName: true } },
-    },
-  });
-
-  if (!entry) throw ApiError.notFound('Waitlist entry');
-  if (entry.promotedAt) throw ApiError.conflict('That entry was already promoted.');
-  if (entry.batch.activeCount >= entry.batch.capacity) {
-    throw new ApiError('BATCH_AT_CAPACITY', 'There is still no free place in that batch.');
-  }
-
-  await prisma.$transaction(async (tx) => {
-    await tx.waitlistEntry.update({
-      where: { id: entry.id },
-      data: { promotedAt: new Date() },
-    });
-    await tx.notification.create({
-      data: {
-        accountId: entry.playerProfile.accountId,
-        playerProfileId: entry.playerProfile.id,
-        type: 'WAITLIST_PROMOTED',
-        title: 'A place has opened up',
-        body: `${entry.playerProfile.fullName} can now join ${entry.batch.name}. Complete the enrollment to secure the place.`,
-        data: { batchId: entry.batch.id, clubId: entry.batch.clubId },
+}): Promise<void> {
+  const entry = await prisma.$transaction(async (tx) => {
+    const found = await tx.waitlistEntry.findUnique({
+      where: { id: params.waitlistEntryId },
+      include: {
+        batch: { select: { id: true, name: true, clubId: true } },
+        playerProfile: { select: { id: true, accountId: true, fullName: true } },
       },
     });
+    if (!found || found.removedAt) throw ApiError.notFound('Waitlist entry');
+    await tx.$queryRaw`SELECT "id" FROM "batches" WHERE "id" = ${found.batchId} FOR UPDATE`;
+    if ((await freePlaces(tx, found.batchId, found.playerProfileId)) <= 0) {
+      throw new ApiError('BATCH_AT_CAPACITY', 'There is still no free place in that batch.');
+    }
+    await tx.waitlistEntry.update({ where: { id: found.id }, data: { promotedAt: new Date() } });
+    return found;
   });
 
+  await notify({
+    accountId: entry.playerProfile.accountId,
+    playerProfileId: entry.playerProfile.id,
+    type: 'WAITLIST_PROMOTED',
+    title: 'A place has opened up',
+    body: `${entry.playerProfile.fullName} can now join ${entry.batch.name}. We are keeping the place for two days.`,
+    data: { batchId: entry.batch.id, clubId: entry.batch.clubId, playerId: entry.playerProfile.id },
+  });
   await audit({
     action: 'waitlist.promoted',
     entityType: 'WaitlistEntry',
@@ -493,8 +607,124 @@ export async function promoteFromWaitlist(params: {
     metadata: { batchId: entry.batch.id, playerProfileId: entry.playerProfile.id },
     context: params.context,
   });
+}
 
-  return { notifiedAccountId: entry.playerProfile.accountId };
+async function freePlaces(tx: Prisma.TransactionClient, batchId: string, exceptPlayerId = '') {
+  const batch = await tx.batch.findUniqueOrThrow({
+    where: { id: batchId },
+    select: {
+      capacity: true,
+      activeCount: true,
+      isActive: true,
+      _count: {
+        select: {
+          waitlist: {
+            where: {
+              removedAt: null,
+              promotedAt: { gt: promotedSince() },
+              playerProfileId: { not: exceptPlayerId },
+            },
+          },
+        },
+      },
+    },
+  });
+  return batch.isActive ? batch.capacity - batch.activeCount - batch._count.waitlist : 0;
+}
+
+/** Offers free places to the front of the queue. Call it when a place opens. */
+export async function offerFreePlaces(batchId: string): Promise<number> {
+  // Whoever did not answer in time makes way for the next in line.
+  await prisma.waitlistEntry.updateMany({
+    where: { batchId, removedAt: null, promotedAt: { lte: promotedSince() } },
+    data: { removedAt: new Date() },
+  });
+  const free = await freePlaces(prisma, batchId);
+  if (free <= 0) return 0;
+  const next = await prisma.waitlistEntry.findMany({
+    where: { batchId, removedAt: null, promotedAt: null },
+    orderBy: { position: 'asc' },
+    take: free,
+    select: { id: true },
+  });
+  for (const { id } of next) await promoteFromWaitlist({ waitlistEntryId: id });
+  return next.length;
+}
+
+/** A family asks the club to choose a batch. */
+export async function requestPlacement(params: {
+  playerProfileId: string;
+  clubId: string;
+  note?: string;
+}): Promise<void> {
+  const { note, ...who } = params;
+  const context = await buildEnrollmentContext(who);
+  assertActionAllowed(context, 'REQUEST_PLACEMENT');
+  await prisma.placementRequest.upsert({
+    where: { clubId_playerProfileId: who },
+    create: { ...who, note },
+    update: { note },
+  });
+  const [club, player] = await Promise.all([
+    prisma.club.findUniqueOrThrow({
+      where: { id: who.clubId },
+      select: { ownerAccountId: true },
+    }),
+    prisma.playerProfile.findUniqueOrThrow({
+      where: { id: who.playerProfileId },
+      select: { fullName: true },
+    }),
+  ]);
+  await notify({
+    accountId: club.ownerAccountId,
+    type: 'GENERIC',
+    title: 'A player needs a batch',
+    body: `${player.fullName} would like to join. Choose their batch.`,
+    data: { clubId: who.clubId },
+  });
+}
+
+/** Books a trial class for a player who has one left. */
+export async function bookTrial(params: {
+  playerProfileId: string;
+  clubId: string;
+  batchId: string;
+  packageId?: string;
+  sessionId: string;
+}): Promise<{ trialId: string; startsAt: Date }> {
+  const context = await buildEnrollmentContext(params);
+  const decision = resolveEnrollmentStep(context);
+  // The offer comes after choosing a package, but a trial does not need one.
+  if (!context.config.enrollment.trialClassEnabled || context.trialUsed) {
+    throw ApiError.policyViolation('There is no trial class left for this player.');
+  }
+  if (!['TRIAL_AVAILABLE', 'SELECT_PACKAGE'].includes(decision.step)) {
+    throw ApiError.conflict(decision.reason);
+  }
+  const session = await prisma.session.findFirst({
+    where: {
+      id: params.sessionId,
+      batchId: context.batch!.id,
+      status: 'SCHEDULED',
+      startsAt: { gt: new Date() },
+    },
+  });
+  if (!session) throw ApiError.conflict('That session is no longer open. Choose another.');
+  const trial = await prisma.trialClass.upsert({
+    where: {
+      playerProfileId_sessionId: {
+        playerProfileId: params.playerProfileId,
+        sessionId: session.id,
+      },
+    },
+    create: {
+      playerProfileId: params.playerProfileId,
+      batchId: session.batchId,
+      sessionId: session.id,
+    },
+    update: { status: 'BOOKED' },
+  });
+  return { trialId: trial.id, startsAt: session.startsAt };
 }
 
 /** Owner/coach decision when the club gates enrollment on approval. */
@@ -502,13 +732,12 @@ export async function decideApproval(params: {
   membershipId: string;
   approve: boolean;
   actorAccountId: string;
-  coachId?: string;
   reason?: string;
   context?: AuditContext;
 }): Promise<{ status: string }> {
   const membership = await prisma.membership.findUnique({
     where: { id: params.membershipId },
-    select: { id: true, status: true, batchId: true, paidPaise: true, playerProfile: { select: { accountId: true, id: true, fullName: true } } },
+    select: { id: true, status: true, batchId: true, paidPaise: true, approvedAt: true, playerProfile: { select: { accountId: true, id: true, fullName: true } } },
   });
 
   if (!membership) throw ApiError.notFound('Membership');
@@ -520,6 +749,11 @@ export async function decideApproval(params: {
     if (!params.approve) {
       // Hand the place back so the batch does not stay artificially full.
       await releaseBatchPlace(tx, membership.batchId);
+      const paid = await tx.payment.findMany({
+        where: { membershipId: membership.id, status: 'SUCCEEDED', type: { not: 'REFUND' } },
+      });
+      for (const payment of paid) await refundLater(tx, payment, 'The club did not approve it');
+      await returnWalletCredit(tx, membership.id);
       return tx.membership.update({
         where: { id: membership.id },
         data: {
@@ -530,33 +764,25 @@ export async function decideApproval(params: {
       });
     }
 
-    // Approval only activates once money has actually landed. The batch place
-    // was already claimed at enrollment creation, so nothing is incremented
-    // here — doing so would double-count the same member.
-    const nextStatus = membership.paidPaise > 0 ? 'ACTIVE' : 'PENDING_PAYMENT';
-
-    return tx.membership.update({
+    await tx.membership.update({
       where: { id: membership.id },
-      data: {
-        status: nextStatus,
-        approvedAt: new Date(),
-        approvedByCoachId: params.coachId,
-        startDate: nextStatus === 'ACTIVE' ? new Date() : undefined,
-      },
+      data: { status: 'PENDING_PAYMENT', approvedAt: new Date() },
     });
+    await activateIfPaid(tx, membership.id);
+    return tx.membership.findUniqueOrThrow({ where: { id: membership.id } });
   });
+  await syncBatchThread(membership.batchId);
+  if (!params.approve) await offerFreePlaces(membership.batchId);
 
-  await prisma.notification.create({
-    data: {
-      accountId: membership.playerProfile.accountId,
-      playerProfileId: membership.playerProfile.id,
-      type: 'ENROLLMENT_APPROVED',
-      title: params.approve ? 'Enrollment approved' : 'Enrollment not approved',
-      body: params.approve
-        ? `${membership.playerProfile.fullName}'s enrollment has been approved by the club.`
-        : `The club could not approve ${membership.playerProfile.fullName}'s enrollment. ${params.reason ?? ''}`.trim(),
-      data: { membershipId: membership.id },
-    },
+  await notify({
+    accountId: membership.playerProfile.accountId,
+    playerProfileId: membership.playerProfile.id,
+    type: 'ENROLLMENT_APPROVED',
+    title: params.approve ? 'You are in' : 'The club said no',
+    body: params.approve
+      ? `The club has approved ${membership.playerProfile.fullName}.${updated.status === 'PENDING_PAYMENT' ? ' Pay the fee to start.' : ''}`
+      : `The club could not take ${membership.playerProfile.fullName}. ${params.reason ?? ''}`.trim(),
+    data: { membershipId: membership.id },
   });
 
   await audit({

@@ -495,7 +495,8 @@ export function getVerifier(method: VerificationMethod): ParentVerifier {
 
 /** The verifier this deployment defaults to, per environment configuration. */
 export function defaultVerifier(): ParentVerifier {
-  return getVerifier(env().CONSENT_VERIFIER === 'digilocker' ? 'DIGILOCKER' : 'MOCK');
+  const methods = { digilocker: 'DIGILOCKER', manual: 'MANUAL_OFFLINE', mock: 'MOCK' } as const;
+  return getVerifier(methods[env().CONSENT_VERIFIER]);
 }
 
 /** Exposed for the store, which needs an id before calling `start`. */

@@ -13,6 +13,7 @@
  */
 
 import type { ClubConfig } from '../config/schema';
+import { showDate } from '@/lib/ist';
 import { prorateUnused } from '../money/pricing';
 
 export type PauseReason = 'INJURY' | 'ILLNESS' | 'TRAVEL' | 'OTHER';
@@ -152,7 +153,7 @@ export function evaluatePause(params: {
       reason:
         remainingAllowance <= 0
           ? `You have used your full ${policy.maxDaysPerYear}-day pause allowance for this year.`
-          : `That would exceed your pause allowance — ${remainingAllowance} of ${policy.maxDaysPerYear} days left this year.`,
+          : `That is more than your pause allowance. You have ${remainingAllowance} of ${policy.maxDaysPerYear} days left this year.`,
       details: {
         maxDaysPerYear: policy.maxDaysPerYear,
         usedDays: state.daysPausedThisYear,
@@ -242,6 +243,8 @@ export interface CancellationState {
   /** Spec 2.9: the refund-if-never-attended path hinges on this. */
   sessionsAttended: number;
   membershipStartDate: Date;
+  /** For a pack of sessions: what the unused ones are worth. */
+  unusedValuePaise?: number;
 }
 
 export interface CancellationApproval {
@@ -290,12 +293,12 @@ export function evaluateCancellation(params: {
   if (state.paidPaise <= 0) {
     return {
       allowed: true,
-      effectiveDate,
-      noticeDays: policy.cancellationNoticeDays,
+      effectiveDate: request.requestedOn,
+      noticeDays: 0,
       refundPaise: 0,
       creditPaise: 0,
       basis: 'NO_REFUND',
-      summary: `Your membership ends on ${effectiveDate.toDateString()}. Nothing has been paid for it, so there is nothing to return.`,
+      summary: 'Your membership ends today. Nothing has been paid for it, so there is nothing to return.',
     };
   }
 
@@ -320,8 +323,8 @@ export function evaluateCancellation(params: {
 
       return {
         allowed: true,
-        effectiveDate,
-        noticeDays: policy.cancellationNoticeDays,
+        effectiveDate: request.requestedOn,
+        noticeDays: 0,
         refundPaise: returnable(refundPaise),
         creditPaise: 0,
         basis: 'NEVER_ATTENDED_REFUND',
@@ -333,12 +336,14 @@ export function evaluateCancellation(params: {
   }
 
   // --- Standard cancellation -----------------------------------------------
-  const { unusedPaise: unusedValuePaise } = prorateUnused({
-    periodStart: state.periodStart,
-    periodEnd: state.periodEnd,
-    asOf: effectiveDate,
-    periodAmountPaise: state.periodAmountPaise,
-  });
+  const unusedValuePaise =
+    state.unusedValuePaise ??
+    prorateUnused({
+      periodStart: state.periodStart,
+      periodEnd: state.periodEnd,
+      asOf: effectiveDate,
+      periodAmountPaise: state.periodAmountPaise,
+    }).unusedPaise;
   const unusedPaise = returnable(unusedValuePaise);
 
   if (unusedPaise <= 0) {
@@ -349,7 +354,7 @@ export function evaluateCancellation(params: {
       refundPaise: 0,
       creditPaise: 0,
       basis: 'NO_REFUND',
-      summary: `Your membership ends on ${effectiveDate.toDateString()}. Everything you have paid for is used, so there is nothing to return.`,
+      summary: `Your membership ends on ${showDate(effectiveDate)}. Everything you have paid for is used, so there is nothing to return.`,
     };
   }
 
@@ -361,7 +366,7 @@ export function evaluateCancellation(params: {
       refundPaise: 0,
       creditPaise: unusedPaise,
       basis: 'CARRYOVER_CREDIT',
-      summary: `Your membership ends on ${effectiveDate.toDateString()}. The unused portion is added to your account wallet rather than refunded.`,
+      summary: `Your membership ends on ${showDate(effectiveDate)}. The unused portion is added to your account wallet rather than refunded.`,
     };
   }
 
@@ -374,7 +379,7 @@ export function evaluateCancellation(params: {
       refundPaise,
       creditPaise: 0,
       basis: 'PRORATED_REFUND',
-      summary: `Your membership ends on ${effectiveDate.toDateString()}. ${policy.cancellationRefundBps / 100}% of the unused portion is refunded.`,
+      summary: `Your membership ends on ${showDate(effectiveDate)}. ${policy.cancellationRefundBps / 100}% of the unused portion is refunded.`,
     };
   }
 
@@ -385,7 +390,7 @@ export function evaluateCancellation(params: {
     refundPaise: 0,
     creditPaise: 0,
     basis: 'NO_REFUND',
-    summary: `Your membership ends on ${effectiveDate.toDateString()}. This club does not refund or carry over the unused portion.`,
+    summary: `Your membership ends on ${showDate(effectiveDate)}. This club does not refund or carry over the unused portion.`,
   };
 }
 
@@ -429,7 +434,7 @@ export function evaluateTierChange(params: {
     return {
       allowed: false,
       code: 'MEMBERSHIP_NOT_ACTIVE',
-      reason: 'Only an active or paused membership can change tier.',
+      reason: 'Only an active or paused membership can change package.',
     };
   }
 
@@ -467,7 +472,7 @@ export function evaluateTierChange(params: {
         amountDuePaise: 0,
         creditDuePaise: 0,
         summary:
-          'Your new tier starts immediately. This club does not carry value over, so the difference is not credited.',
+          'Your new package starts straight away. This club does not carry value over, so the difference is not credited.',
       };
     }
     return {
@@ -484,7 +489,7 @@ export function evaluateTierChange(params: {
     direction: 'LATERAL',
     amountDuePaise: 0,
     creditDuePaise: 0,
-    summary: 'These tiers cost the same — nothing to pay.',
+    summary: 'Both packages cost the same, so there is nothing to pay.',
   };
 }
 

@@ -142,6 +142,8 @@ export interface EnrollmentContext {
   trialUsed: boolean;
   /** Club decision when `enrollment.approval === 'REQUIRED'`. */
   approval: 'PENDING' | 'APPROVED' | 'REJECTED' | null;
+  /** The family has asked the club to choose a batch. */
+  placementRequested?: boolean;
   /** Member explicitly declined the waitlist offer, so stop re-offering it. */
   waitlistDeclined: boolean;
 }
@@ -172,6 +174,7 @@ export const enrollmentActions = [
   'SKIP_TRIAL',
   'PAY_FULL',
   'PAY_INSTALMENT',
+  'REQUEST_PLACEMENT',
   'CONTACT_CLUB',
   'BROWSE_OTHER_BATCHES',
   'NONE',
@@ -286,7 +289,7 @@ export function resolveEnrollmentStep(context: EnrollmentContext): EnrollmentDec
           ? 'Your coach has recommended a batch — confirming placement.'
           : 'A coach will assign the right batch for this player.',
         completed,
-        ['CONTACT_CLUB'],
+        context.placementRequested ? ['CONTACT_CLUB'] : ['REQUEST_PLACEMENT', 'CONTACT_CLUB'],
       );
     }
     return decide('SELECT_BATCH', 'Choose the batch you would like to join.', completed, ['SELECT_BATCH']);
@@ -340,7 +343,12 @@ export function resolveEnrollmentStep(context: EnrollmentContext): EnrollmentDec
       'TRIAL_AVAILABLE',
       `This club offers ${config.enrollment.trialClassCount} trial ${config.enrollment.trialClassCount === 1 ? 'class' : 'classes'} before you commit.`,
       completed,
-      ['START_TRIAL', 'SKIP_TRIAL', 'PAY_FULL'],
+      [
+        'START_TRIAL',
+        'SKIP_TRIAL',
+        'PAY_FULL',
+        ...(config.payments.partPaymentAllowed ? (['PAY_INSTALMENT'] as const) : []),
+      ],
     );
   }
   if (config.enrollment.trialClassEnabled) completed.push('TRIAL_AVAILABLE');
