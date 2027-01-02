@@ -3,12 +3,12 @@ import { redirect } from 'next/navigation';
 import { Logo } from '@/components/logo';
 import { Tag } from '@/components/ui';
 import { prisma } from '@/lib/db';
-import { signedIn } from '@/lib/pages';
+import { pick, signedIn, type Query } from '@/lib/pages';
 import { signOut } from '../(site)/actions';
 
 export const metadata = { title: 'Choose where to go' };
 
-export default async function DashboardPage() {
+export default async function DashboardPage({ searchParams }: { searchParams: Query }) {
   const actor = await signedIn();
   if (actor.isPlatformAdmin) redirect('/admin');
   const [clubs, venues] = await Promise.all([
@@ -31,6 +31,8 @@ export default async function DashboardPage() {
     })),
     ...venues.map((venue) => ({ href: `/turf/${venue.id}`, name: venue.name, kind: 'Turf' })),
   ];
+  // After signing in, somebody with one place goes straight there.
+  if (pick(await searchParams, 'go') && places.length === 1) redirect(places[0]!.href);
   return (
     <main className="mx-auto max-w-lg px-5 py-12">
       <Logo />

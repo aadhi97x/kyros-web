@@ -16,7 +16,7 @@ export default async function LoginPage({ searchParams }: { searchParams: Query 
       {pick(query, 'changed') && (
         <p className="mt-3 font-medium text-[var(--good)]">Your password has been changed. Sign in with the new one.</p>
       )}
-      <AccountForm next={pick(query, 'next') ?? '/dashboard'} />
+      <AccountForm next={pick(query, 'next') ?? '/dashboard?go=1'} />
       <p className="muted mt-6 text-sm">
         New here?{' '}
         <Link href="/signup" className="link">

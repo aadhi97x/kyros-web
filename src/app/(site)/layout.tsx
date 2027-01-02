@@ -14,7 +14,7 @@ export default async function SiteLayout({ children }: { children: React.ReactNo
           <Link href="/clubs">Clubs</Link>
           <Link href="/turfs">Turf</Link>
           {actor ? (
-            <Link href="/dashboard" className="btn btn-small">
+            <Link href="/dashboard?go=1" className="btn btn-small">
               Open Kyros
             </Link>
           ) : (

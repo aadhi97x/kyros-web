@@ -52,7 +52,7 @@ export function ActionForm({
 
   return (
     <form onSubmit={send} className={className}>
-      <div key={round} className="contents">
+      <div key={round} className={className.includes('flex') ? 'contents' : `${className} empty:hidden`}>
         {children}
       </div>
       <button className={button} disabled={busy}>

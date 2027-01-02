@@ -21,7 +21,7 @@ export async function signOut(): Promise<void> {
   redirect('/login');
 }
 
-const afterJoining = (kind: string) => (kind === 'COACH' ? '/dashboard' : '/welcome');
+const afterJoining = (kind: string) => (kind === 'COACH' ? '/dashboard?go=1' : '/welcome');
 
 export async function joinByLink(token: string, kind: string, form: FormData): Promise<FormResult> {
   return attempt(async (context) => {
