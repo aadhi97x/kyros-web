@@ -15,6 +15,7 @@ import { fail } from './response';
 import { ClubConfigError } from '@/domain/config/engine';
 import { EnrollmentTransitionError } from '@/domain/enrollment/state-machine';
 import { VerificationError } from '@/domain/consent/verification';
+import { keepThingsMoving } from '@/domain/jobs';
 import { authenticate, authenticateOptional, type Actor } from '@/lib/auth/session';
 
 export interface RouteContext<P = Record<string, string>> {
@@ -100,6 +101,7 @@ export function authedRoute<P = Record<string, string>>(handler: AuthedHandler<P
     try {
       const params = ((await args.params) ?? {}) as P;
       const actor = await authenticate(request);
+      keepThingsMoving();
       return await handler({ request, params, actor });
     } catch (error) {
       return translate(error);

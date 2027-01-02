@@ -36,17 +36,25 @@ const envSchema = z.object({
   OTP_RESEND_COOLDOWN_SECONDS: z.coerce.number().int().nonnegative().default(45),
   OTP_DEV_MODE: booleanish.default(true),
 
+  /**
+   * `later` lets people sign up without a code while no SMS provider is set up.
+   * Once it is `required`, those numbers are checked at the next sign-in.
+   */
+  PHONE_VERIFICATION: z.enum(['required', 'later']).default('required'),
+
   SMS_PROVIDER: z.preprocess((value) => value || undefined, z.enum(['msg91']).optional()),
   SMS_API_KEY: optionalText,
   SMS_TEMPLATE_ID: optionalText,
 
-  RAZORPAY_KEY_ID: z.string().optional(),
-  RAZORPAY_KEY_SECRET: z.string().optional(),
-  RAZORPAY_WEBHOOK_SECRET: z.string().optional(),
+  // All three or none. Without them families pay the club by UPI or cash, and
+  // the club confirms each payment.
+  RAZORPAY_KEY_ID: optionalText,
+  RAZORPAY_KEY_SECRET: optionalText,
+  RAZORPAY_WEBHOOK_SECRET: optionalText,
   PAYMENT_CURRENCY: z.string().default('INR'),
   PLATFORM_COMMISSION_BPS: z.coerce.number().int().min(0).max(10_000).default(1_000),
 
-  CONSENT_VERIFIER: z.enum(['mock', 'digilocker']).default('mock'),
+  CONSENT_VERIFIER: z.enum(['mock', 'manual', 'digilocker']).default('mock'),
   DIGILOCKER_CLIENT_ID: z.string().optional(),
   DIGILOCKER_CLIENT_SECRET: z.string().optional(),
   DIGILOCKER_REDIRECT_URI: z.string().optional(),
@@ -74,7 +82,9 @@ const envSchema = z.object({
   /** Deep link the callback bounces the parent back into the app with. */
   APP_DEEP_LINK_SCHEME: z.string().default('kyros'),
 
-  STORAGE_PROVIDER: z.enum(['local', 's3']).default('local'),
+  /** Sent by the scheduler that starts the daily jobs. They stay off without it. */
+  CRON_SECRET: optionalText,
+
   LOG_LEVEL: z.enum(['debug', 'info', 'warn', 'error']).default('info'),
 });
 
@@ -99,6 +109,11 @@ export function env(): Env {
     throw new Error('SMS_PROVIDER needs SMS_API_KEY and SMS_TEMPLATE_ID.');
   }
 
+  const razorpay = [value.RAZORPAY_KEY_ID, value.RAZORPAY_KEY_SECRET, value.RAZORPAY_WEBHOOK_SECRET];
+  if (razorpay.some(Boolean) && !razorpay.every(Boolean)) {
+    throw new Error('Razorpay needs RAZORPAY_KEY_ID, RAZORPAY_KEY_SECRET and RAZORPAY_WEBHOOK_SECRET.');
+  }
+
   // Guards that only matter in production, where getting them wrong is a real
   // incident rather than an inconvenience.
   if (value.NODE_ENV === 'production') {
@@ -107,14 +122,8 @@ export function env(): Env {
     }
     if (value.CONSENT_VERIFIER === 'mock') {
       throw new Error(
-        'CONSENT_VERIFIER=mock cannot ship. DPDP requires verifiable parent identity — use digilocker.',
+        'CONSENT_VERIFIER=mock cannot ship. DPDP requires verifiable parent identity — use digilocker or manual.',
       );
-    }
-    // A staging copy holds demo data and has no way to take money, so it may run
-    // without payment keys. The two checks above apply to it all the same.
-    const takesPayments = value.APP_ENV !== 'staging';
-    if (takesPayments && (!value.RAZORPAY_KEY_SECRET || !value.RAZORPAY_WEBHOOK_SECRET)) {
-      throw new Error('Razorpay credentials are required in production.');
     }
   }
 

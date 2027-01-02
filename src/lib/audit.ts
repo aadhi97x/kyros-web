@@ -56,7 +56,33 @@ export type AuditAction =
   | 'coach.checked_in'
   | 'booking.held'
   | 'booking.confirmed'
-  | 'booking.cancelled';
+  | 'booking.cancelled'
+  | 'booking.recorded'
+  | 'session.created'
+  | 'session.changed'
+  | 'session.cancelled'
+  | 'assessment.published'
+  // Running the club and the venue
+  | 'club.updated'
+  | 'centre.saved'
+  | 'coach.saved'
+  | 'batch.saved'
+  | 'package.saved'
+  | 'demo.slots_changed'
+  | 'demo.booked'
+  | 'demo.cancelled'
+  | 'demo.feedback'
+  | 'member.moved'
+  | 'player.placed'
+  | 'player.photo_changed'
+  | 'venue.saved'
+  | 'venue.blocked'
+  | 'payout.marked'
+  | 'invite.created'
+  | 'invite.accepted'
+  | 'account.password_changed'
+  | 'account.reset_link_created'
+  | 'account.status_changed';
 
 export interface AuditContext {
   ipAddress?: string | null;

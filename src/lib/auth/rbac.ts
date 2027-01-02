@@ -114,6 +114,17 @@ export async function assertOwnsPlayerProfile(actor: Actor, playerProfileId: str
   }
 }
 
+export async function assertOwnsMembership(actor: Actor, membershipId: string): Promise<void> {
+  const membership = await prisma.membership.findUnique({
+    where: { id: membershipId },
+    select: { playerProfile: { select: { accountId: true } } },
+  });
+  if (!membership) throw ApiError.notFound('Membership');
+  if (membership.playerProfile.accountId !== actor.accountId) {
+    throw ApiError.forbidden('That membership belongs to another account.');
+  }
+}
+
 /**
  * Club staff reading a member's record. Access is scoped to players who
  * actually have a membership (or a demo booking) with that club — a coach

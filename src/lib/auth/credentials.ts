@@ -32,6 +32,7 @@ export async function checkPassword(phone: string, password: string, context?: A
       type: true,
       status: true,
       passwordHash: true,
+      phoneVerifiedAt: true,
       clubsOwned: { select: { id: true } },
       coachProfiles: { where: { isActive: true }, select: { id: true } },
       venuesOwned: { select: { id: true } },
