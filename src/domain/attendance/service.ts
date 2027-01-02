@@ -23,6 +23,7 @@ import { prisma } from '@/lib/db';
 import { ApiError } from '@/lib/api/errors';
 import { audit, type AuditContext } from '@/lib/audit';
 import { parseClubConfig } from '../config/engine';
+import { rostersOf } from '../schedule/service';
 
 export type AttendanceMark = 'PRESENT' | 'ABSENT' | 'LATE' | 'EXCUSED';
 
@@ -38,7 +39,9 @@ export interface AttendanceEntry {
 
 export interface SyncAttendanceInput {
   sessionId: string;
-  coachId: string;
+  /** Null when the owner marks it. */
+  coachId: string | null;
+  actorAccountId?: string;
   entries: AttendanceEntry[];
   context?: AuditContext;
 }
@@ -68,9 +71,10 @@ export async function syncAttendance(input: SyncAttendanceInput): Promise<SyncAt
     select: {
       id: true,
       startsAt: true,
+      endsAt: true,
       status: true,
       batchId: true,
-      batch: { select: { clubId: true, club: { select: { config: true } } } },
+      batch: { select: { clubId: true, mode: true, club: { select: { config: true } } } },
     },
   });
 
@@ -78,12 +82,11 @@ export async function syncAttendance(input: SyncAttendanceInput): Promise<SyncAt
 
   const config = parseClubConfig(session.batch.club.config);
 
+  if (session.status === 'CANCELLED') throw ApiError.conflict('That session was cancelled.');
+
   // Roster check: who is actually entitled to be marked in this session.
-  const enrolled = await prisma.membership.findMany({
-    where: { batchId: session.batchId, status: { in: ['ACTIVE', 'PAUSED'] } },
-    select: { playerProfileId: true },
-  });
-  const roster = new Set(enrolled.map((membership) => membership.playerProfileId));
+  const people = (await rostersOf([session.id])).get(session.id) ?? [];
+  const roster = new Map(people.map((person) => [person.playerProfileId, person.kind]));
 
   const result: SyncAttendanceResult = {
     applied: 0,
@@ -119,10 +122,18 @@ export async function syncAttendance(input: SyncAttendanceInput): Promise<SyncAt
     }
   }
 
+  if (result.applied > 0 && session.endsAt < new Date()) {
+    await prisma.session.updateMany({
+      where: { id: session.id, status: { in: ['SCHEDULED', 'IN_PROGRESS'] } },
+      data: { status: 'COMPLETED' },
+    });
+  }
+
   await audit({
     action: 'attendance.marked',
     entityType: 'Session',
     entityId: input.sessionId,
+    actorAccountId: input.actorAccountId,
     metadata: {
       coachId: input.coachId,
       applied: result.applied,
@@ -139,11 +150,11 @@ export async function syncAttendance(input: SyncAttendanceInput): Promise<SyncAt
 type EntryOutcome = 'APPLIED' | 'DUPLICATE' | 'SUPERSEDED';
 
 async function applyEntry(params: {
-  session: { id: string; startsAt: Date; batchId: string };
+  session: { id: string; startsAt: Date; endsAt: Date; batchId: string; batch: { mode: string } };
   config: ReturnType<typeof parseClubConfig>;
   entry: AttendanceEntry;
-  coachId: string;
-  roster: Set<string>;
+  coachId: string | null;
+  roster: Map<string, 'MEMBER' | 'TRIAL'>;
 }): Promise<EntryOutcome> {
   const { session, config, entry, coachId, roster } = params;
 
@@ -161,6 +172,13 @@ async function applyEntry(params: {
   // attendance data over a bad clock is the worse failure.
   const effectiveDeviceTime = recordedAtDevice.getTime() > Date.now() ? new Date() : recordedAtDevice;
 
+  // A coach may correct a mark for a while. The owner can always. What counts is
+  // when it was tapped, so a phone that was offline still gets its marks in.
+  const closesAt = session.endsAt.getTime() + config.attendance.editWindowHours * 3_600_000;
+  if (coachId && effectiveDeviceTime.getTime() > closesAt) {
+    throw ApiError.policyViolation('It is too late to change this session. Ask the club owner.');
+  }
+
   // Auto-upgrade PRESENT to LATE past the club's threshold, so the coach does
   // not have to watch the clock while marking a roster of thirty.
   let status: AttendanceMark = entry.status;
@@ -177,6 +195,8 @@ async function applyEntry(params: {
     select: { id: true },
   });
   if (byMutationId) return 'DUPLICATE';
+  const settleSeat = () =>
+    applySeat({ session, playerProfileId: entry.playerProfileId, kind: roster.get(entry.playerProfileId)!, status });
 
   const existing = await prisma.attendance.findUnique({
     where: {
@@ -202,6 +222,7 @@ async function applyEntry(params: {
         syncedAt: new Date(),
       },
     });
+    await settleSeat();
     return 'APPLIED';
   }
 
@@ -226,8 +247,72 @@ async function applyEntry(params: {
       syncedAt: new Date(),
     },
   });
+  await settleSeat();
 
   return 'APPLIED';
+}
+
+/** What a mark means for a trial class, or for the credits of a pack. */
+async function applySeat(params: {
+  session: { id: string; batchId: string; batch: { mode: string } };
+  playerProfileId: string;
+  kind: 'MEMBER' | 'TRIAL';
+  status: AttendanceMark;
+}): Promise<void> {
+  const { session, playerProfileId, kind, status } = params;
+  const came = status === 'PRESENT' || status === 'LATE';
+  const key = { sessionId: session.id, playerProfileId };
+  if (kind === 'TRIAL') {
+    await prisma.trialClass.updateMany({
+      where: { ...key, status: { not: 'CANCELLED' } },
+      data: { status: came ? 'ATTENDED' : status === 'EXCUSED' ? 'CANCELLED' : 'MISSED' },
+    });
+    return;
+  }
+  if (session.batch.mode !== 'CREDITS') return;
+
+  await prisma.$transaction(async (tx) => {
+    const membership = await tx.membership.findFirst({
+      where: { playerProfileId, batchId: session.batchId, status: { in: ['ACTIVE', 'PAUSED'] } },
+      select: { id: true },
+    });
+    if (!membership) return;
+    await tx.$queryRaw`SELECT "id" FROM "memberships" WHERE "id" = ${membership.id} FOR UPDATE`;
+    const seat = await tx.sessionBooking.findUnique({
+      where: { sessionId_playerProfileId: key },
+    });
+    const held = seat && seat.status !== 'CANCELLED' ? seat : null;
+
+    if (came && !held) {
+      // Turned up without booking: a credit is used now, if there is one.
+      const { count } = await tx.membership.updateMany({
+        where: { id: membership.id, creditsRemaining: { gt: 0 } },
+        data: { creditsRemaining: { decrement: 1 } },
+      });
+      if (count === 0) return;
+      await tx.sessionBooking.upsert({
+        where: { sessionId_playerProfileId: key },
+        create: { ...key, membershipId: membership.id, status: 'ATTENDED', walkIn: true },
+        update: { membershipId: membership.id, status: 'ATTENDED', walkIn: true, cancelledAt: null },
+      });
+      return;
+    }
+    if (!held) return;
+    // An excused player, or a walk-in marked by mistake, gets the credit back.
+    const giveBack = status === 'EXCUSED' || (!came && held.walkIn);
+    await tx.sessionBooking.update({
+      where: { id: held.id },
+      data: giveBack
+        ? { status: 'CANCELLED', cancelledAt: new Date() }
+        : { status: came ? 'ATTENDED' : 'MISSED' },
+    });
+    if (giveBack) {
+      await tx.membership.update({
+        where: { id: held.membershipId },
+        data: { creditsRemaining: { increment: 1 } },
+      });
+    }
+  });
 }
 
 // ---------------------------------------------------------------------------
