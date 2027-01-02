@@ -184,11 +184,14 @@ enum PaymentType {
   TURF_BOOKING
   REFUND
   WALLET_TOPUP
+  DEMO_FEE
+  RENEWAL
+  UPGRADE
 }
 
 enum PaymentStatus {
   CREATED
-  PENDING
+  PENDING // the payer says it is paid; the club or venue has yet to confirm
   SUCCEEDED
   FAILED
   REFUNDED
@@ -255,6 +258,33 @@ enum NotificationType {
   GENERIC
 }
 
+enum InviteKind {
+  MEMBER
+  COACH
+}
+
+/// What an amount owed on a membership is for.
+enum ChargeKind {
+  INSTALMENT
+  RENEWAL
+  UPGRADE
+  CREDITS
+}
+
+enum FileKind {
+  CLUB_LOGO
+  COACH_PHOTO
+  VENUE_PHOTO
+  PLAYER_PHOTO
+}
+
+enum SeatStatus {
+  BOOKED
+  ATTENDED
+  MISSED
+  CANCELLED
+}
+
 enum PauseReason {
   INJURY
   ILLNESS
@@ -316,6 +346,13 @@ model Account {
   messagesSent     ChatMessage[]
   demoBookings     DemoBooking[]
 
+  /// { "sessions": true, "payments": true, ... }; a missing key means on.
+  notificationPrefs Json?
+
+  passwordResets PasswordReset[]
+  files          StoredFile[]
+  reviews        Review[]
+
   @@index([status])
   @@index([role])
   @@map("accounts")
@@ -355,6 +392,13 @@ model PlayerProfile {
   demoBookings   DemoBooking[]
   waitlistEntries WaitlistEntry[]
   notifications  Notification[]
+
+  heightCm Int?
+  weightKg Int?
+
+  trials          TrialClass[]
+  sessionBookings SessionBooking[]
+  placements      PlacementRequest[]
 
   @@index([accountId, status])
   @@index([isMinor])
@@ -436,9 +480,18 @@ model ConsentVerificationRequest {
   userAgent String?
   createdAt DateTime @default(now())
 
+  /// For an ID checked in person: the club that checks it, what the parent
+  /// agreed to, and the code the parent reads out to staff.
+  clubId              String?
+  scopes              String[] @default([])
+  staffCode           String?
+  staffAttempts       Int      @default(0)
+  verifiedByAccountId String?
+
   @@index([accountId, status])
   @@index([playerProfileId])
   @@index([expiresAt])
+  @@index([clubId, status])
   @@map("consent_verification_requests")
 }
 
@@ -560,6 +613,15 @@ model Club {
   demoBookings  DemoBooking[]
   demoSlots     DemoSlot[]
   chatThreads   ChatThread[]
+
+  /// Where families pay the club directly.
+  upiId       String?
+  upiName     String?
+  acceptsCash Boolean @default(true)
+
+  invites    Invite[]
+  reviews    Review[]
+  placements PlacementRequest[]
 
   @@index([status])
   @@map("clubs")
@@ -726,6 +788,10 @@ model Batch {
   waitlist     WaitlistEntry[]
   chatThread   ChatThread?
 
+  trials     TrialClass[]
+  invites    Invite[]
+  placements PlacementRequest[]
+
   @@index([clubId, isActive])
   @@index([centreId])
   @@index([mode, skillLevel])
@@ -855,6 +921,12 @@ model DemoBooking {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
+  feePaise   Int       @default(0)
+  /// When the family opened the coach's feedback and went on.
+  reviewedAt DateTime?
+  remindedAt DateTime?
+  payments   Payment[]
+
   @@index([clubId, status])
   @@index([playerProfileId])
   @@index([scheduledAt])
@@ -906,6 +978,12 @@ model Membership {
   addOnLines    MembershipAddOn[]
   walletEntries WalletEntry[]
 
+  /// The stretch the last fee covers. Renewals move it on.
+  currentPeriodStart DateTime?
+  currentPeriodEnd   DateTime?
+
+  sessionBookings SessionBooking[]
+
   @@index([playerProfileId, status])
   @@index([batchId, status])
   @@index([packageId])
@@ -936,7 +1014,20 @@ model Instalment {
   paymentId   String?
 
   reminderSentAt DateTime?
+  /// Days before the due date of the last reminder sent; -1 once it is late.
+  remindedStage Int?
   overdue        Boolean  @default(false)
+
+  kind        ChargeKind @default(INSTALMENT)
+  label       String?
+  /// Wallet credit already taken off this amount.
+  creditPaise Int        @default(0)
+  periodStart DateTime?
+  periodEnd   DateTime?
+  /// For an upgrade: the package it buys. Applied when paid.
+  targetPackageId String?
+  /// For more sessions: how many.
+  credits     Int?
 
   @@unique([membershipId, sequence])
   @@index([dueDate, paidAt])
@@ -1013,6 +1104,17 @@ model Session {
   attendances Attendance[]
   assessments Assessment[]
   checkIns    CoachCheckIn[]
+
+  /// The time the weekly schedule gave it, so moving a session does not make
+  /// the schedule create it again. Null for an extra session.
+  slotStart    DateTime?
+  cancelReason String?
+  remindedAt   DateTime?
+
+  trials   TrialClass[]
+  bookings SessionBooking[]
+
+  @@unique([batchId, slotStart])
 
   @@index([batchId, startsAt])
   @@index([centreId, startsAt])
@@ -1116,9 +1218,27 @@ model Payment {
 
   walletEntries WalletEntry[]
 
+  /// Who receives the money.
+  clubId        String?
+  venueId       String?
+  demoBookingId String?
+  demoBooking   DemoBooking? @relation(fields: [demoBookingId], references: [id])
+
+  /// UPI or bank reference the payer gave.
+  reference            String?
+  claimedAt            DateTime?
+  confirmedByAccountId String?
+  note                 String?
+  /// For money that came through the gateway: when Kyros passed it on to the
+  /// club or venue. For a turf booking paid directly: when the venue paid Kyros
+  /// its commission.
+  settledWithPayeeAt   DateTime?
+
   @@index([accountId, createdAt])
   @@index([status])
   @@index([membershipId])
+  @@index([clubId, status])
+  @@index([venueId, status])
   @@map("payments")
 }
 
@@ -1189,6 +1309,14 @@ model Venue {
   blocks       VenueBlock[]
   linkedCentre Centre?
 
+  upiId       String?
+  upiName     String?
+  acceptsCash Boolean @default(true)
+  /// How long before the start a booking can be cancelled for free.
+  cancellationHours Int @default(24)
+
+  reviews Review[]
+
   @@index([status, city])
   @@map("venues")
 }
@@ -1215,6 +1343,9 @@ model VenueBlock {
   startsAt DateTime
   endsAt   DateTime
   reason   String?
+
+  /// Shared by the weeks of one lease.
+  seriesId String?
 
   @@index([venueId, startsAt])
   @@map("venue_blocks")
@@ -1250,6 +1381,11 @@ model Booking {
   updatedAt DateTime @updatedAt
 
   payments Payment[]
+
+  /// Entered by the owner for somebody who rang or walked in.
+  customerName  String?
+  customerPhone String?
+  note          String?
 
   @@index([venueId, startsAt, status])
   @@index([bookedByAccountId])
@@ -1363,4 +1499,146 @@ model AuditEvent {
   @@index([action, createdAt])
   @@index([actorAccountId, createdAt])
   @@map("audit_events")
+}
+
+// ===========================================================================
+// Joining
+// ===========================================================================
+
+/// A link a club sends to a family or a coach. Only the hash of the link's
+/// token is stored.
+model Invite {
+  id     String     @id @default(cuid())
+  clubId String
+  club   Club       @relation(fields: [clubId], references: [id], onDelete: Cascade)
+  kind   InviteKind
+
+  name  String
+  phone String
+
+  batchId   String?
+  batch     Batch?  @relation(fields: [batchId], references: [id], onDelete: SetNull)
+  packageId String?
+  coachId   String?
+
+  tokenHash  String    @unique
+  expiresAt  DateTime
+  acceptedAt DateTime?
+  acceptedByAccountId String?
+  createdByAccountId  String
+  createdAt  DateTime  @default(now())
+
+  @@index([clubId, acceptedAt])
+  @@index([phone])
+  @@map("invites")
+}
+
+model PasswordReset {
+  id        String  @id @default(cuid())
+  accountId String
+  account   Account @relation(fields: [accountId], references: [id], onDelete: Cascade)
+
+  tokenHash          String    @unique
+  expiresAt          DateTime
+  usedAt             DateTime?
+  createdByAccountId String?
+  createdAt          DateTime  @default(now())
+
+  @@map("password_resets")
+}
+
+/// A player waiting for the club to choose their batch.
+model PlacementRequest {
+  id              String @id @default(cuid())
+  clubId          String
+  club            Club   @relation(fields: [clubId], references: [id], onDelete: Cascade)
+  playerProfileId String
+  playerProfile   PlayerProfile @relation(fields: [playerProfileId], references: [id], onDelete: Cascade)
+  note            String?
+
+  batchId   String?
+  batch     Batch?    @relation(fields: [batchId], references: [id], onDelete: SetNull)
+  packageId String?
+  placedAt  DateTime?
+  createdAt DateTime  @default(now())
+
+  @@unique([clubId, playerProfileId])
+  @@map("placement_requests")
+}
+
+model TrialClass {
+  id              String @id @default(cuid())
+  playerProfileId String
+  playerProfile   PlayerProfile @relation(fields: [playerProfileId], references: [id], onDelete: Cascade)
+  batchId         String
+  batch           Batch   @relation(fields: [batchId], references: [id], onDelete: Cascade)
+  sessionId       String
+  session         Session @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+
+  status    SeatStatus @default(BOOKED)
+  createdAt DateTime   @default(now())
+
+  @@unique([playerProfileId, sessionId])
+  @@index([sessionId])
+  @@map("trial_classes")
+}
+
+/// A place at one session, paid with a credit from a pack.
+model SessionBooking {
+  id              String @id @default(cuid())
+  sessionId       String
+  session         Session @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  membershipId    String
+  membership      Membership @relation(fields: [membershipId], references: [id], onDelete: Cascade)
+  playerProfileId String
+  playerProfile   PlayerProfile @relation(fields: [playerProfileId], references: [id], onDelete: Cascade)
+
+  status      SeatStatus @default(BOOKED)
+  /// Came without booking; the coach's mark took the credit.
+  walkIn      Boolean    @default(false)
+  cancelledAt DateTime?
+  createdAt   DateTime   @default(now())
+
+  @@unique([sessionId, playerProfileId])
+  @@index([membershipId])
+  @@map("session_bookings")
+}
+
+/// A rating from somebody who trained at the club or played at the turf.
+model Review {
+  id        String  @id @default(cuid())
+  accountId String
+  account   Account @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  clubId    String?
+  club      Club?   @relation(fields: [clubId], references: [id], onDelete: Cascade)
+  venueId   String?
+  venue     Venue?  @relation(fields: [venueId], references: [id], onDelete: Cascade)
+
+  rating    Int
+  comment   String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([accountId, clubId])
+  @@unique([accountId, venueId])
+  @@map("reviews")
+}
+
+// ===========================================================================
+// Pictures
+// ===========================================================================
+
+/// Kept in the database: they are small, and a child's photo must go through
+/// the same permission checks as the rest of their data.
+model StoredFile {
+  id             String   @id @default(cuid())
+  ownerAccountId String
+  owner          Account  @relation(fields: [ownerAccountId], references: [id], onDelete: Cascade)
+  kind           FileKind
+  contentType    String
+  bytes          Bytes
+  createdAt      DateTime @default(now())
+
+  @@index([ownerAccountId])
+  @@map("stored_files")
 }
